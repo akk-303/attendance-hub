@@ -276,6 +276,13 @@ class AIChatbotController {
       };
     }
 
+    if (/\b(delete|remove)\b.*\b(course|class)\b/.test(q)) {
+      return {
+        text: "**How to delete a course:**\n1. Switch to **Teacher Mode**.\n2. Pick the course from the course dropdown.\n3. Click the red **Delete Course** button next to **New Course**.\n4. Review the impacted sessions and attendance records in the confirmation modal and click **Delete Permanently**.\n\nDeletion cascades to that course's sessions and attendance records and syncs automatically when Firebase Cloud Sync is connected.",
+        suggestions: ['Start a session', 'Connect Firebase', 'Classroom map']
+      };
+    }
+
     if (/\bqr\b.*(not|fail|scan|broken|camera|permission)|\bcamera\b.*(not|denied|fail|error)|not\s*scann/.test(q)) {
       return {
         text: "**QR Scanning Troubleshooting:**\n1. Make sure you opened the live HTTPS URL (camera requires HTTPS).\n2. Tap **Scan QR**, allow camera permission, and keep the screen inside the scan frame.\n3. If your browser lacks native QR detection, the app automatically loads the `jsQR` fallback.\n4. If the camera is blocked or lighting is poor, type the **4-digit PIN** shown under the QR code.\n5. Teachers can also increase brightness or enlarge Projector Mode.",
