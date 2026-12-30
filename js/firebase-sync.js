@@ -260,13 +260,13 @@ class CloudSyncManager {
       const val = snapshot.val() || {};
       const list = Object.values(val);
       if (list.length === 0) {
-        if (window.authManager && window.authManager.isTeacher()) {
+        if (window.authManager && window.authManager.isTeacher() && window.attendanceStore && window.attendanceStore.getCourses().length > 0) {
           this.pushLocalDataToCloud().catch(() => {});
         }
         return;
       }
       if (window.attendanceStore) {
-        window.attendanceStore.mergeCloudCourses(list);
+        window.attendanceStore.mergeCloudCourses(list, { prune: true });
       }
     }, (err) => {
       console.warn('Firebase courses listener error:', err);
@@ -310,6 +310,21 @@ class CloudSyncManager {
       this.sdk.ref(this.db, `${CLOUD_ROOT}/courses/${key}`),
       { ...course, updatedAt: Date.now() }
     );
+    return true;
+  }
+
+  async deleteCourse(courseId, sessionIds = []) {
+    if (!this.isConnected() || !courseId) return false;
+    const courseKey = this.sanitizeKey(courseId);
+    await this.sdk.remove(this.sdk.ref(this.db, `${CLOUD_ROOT}/courses/${courseKey}`));
+    for (const sid of sessionIds) {
+      if (!sid) continue;
+      await this.sdk.remove(this.sdk.ref(this.db, `${CLOUD_ROOT}/sessions/${this.sanitizeKey(sid)}`));
+    }
+    // If all courses were deleted on teacher device, clear stale sessions root too
+    if (window.attendanceStore && window.attendanceStore.getCourses().length === 0) {
+      await this.sdk.remove(this.sdk.ref(this.db, `${CLOUD_ROOT}/sessions`));
+    }
     return true;
   }
 
