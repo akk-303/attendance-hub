@@ -27,7 +27,10 @@ class AttendanceStore {
           title: 'Introduction to Computer Science',
           instructor: 'Dr. Sarah Jenkins',
           schedule: 'Mon / Wed 10:00 AM - 11:30 AM',
-          room: 'Hall B-102'
+          room: 'Hall B-102',
+          latitude: 40.7128,
+          longitude: -74.0060,
+          geofenceRadius: 75
         },
         {
           id: 'c-eng204',
@@ -35,7 +38,10 @@ class AttendanceStore {
           title: 'Software Engineering & Architecture',
           instructor: 'Dr. Sarah Jenkins',
           schedule: 'Tue / Thu 02:00 PM - 03:30 PM',
-          room: 'Lab 4'
+          room: 'Lab 4',
+          latitude: 40.7135,
+          longitude: -74.0055,
+          geofenceRadius: 75
         },
         {
           id: 'c-mth201',
@@ -43,7 +49,10 @@ class AttendanceStore {
           title: 'Discrete Mathematics & Probability',
           instructor: 'Prof. Marcus Vance',
           schedule: 'Fri 09:00 AM - 12:00 PM',
-          room: 'Lecture Hall 1'
+          room: 'Lecture Hall 1',
+          latitude: 40.7122,
+          longitude: -74.0068,
+          geofenceRadius: 75
         }
       ];
 
@@ -183,11 +192,23 @@ class AttendanceStore {
       title: courseData.title.trim(),
       instructor: courseData.instructor || 'Instructor',
       schedule: courseData.schedule || 'TBD',
-      room: courseData.room || 'Room 101'
+      room: courseData.room || 'Room 101',
+      latitude: typeof courseData.latitude === 'number' && !Number.isNaN(courseData.latitude) ? courseData.latitude : 40.7128,
+      longitude: typeof courseData.longitude === 'number' && !Number.isNaN(courseData.longitude) ? courseData.longitude : -74.0060,
+      geofenceRadius: typeof courseData.geofenceRadius === 'number' && courseData.geofenceRadius > 0 ? courseData.geofenceRadius : 75
     };
     courses.push(newCourse);
     this._set(STORAGE_KEYS.COURSES, courses);
     return newCourse;
+  }
+
+  updateCourse(courseId, updates) {
+    const courses = this.getCourses();
+    const idx = courses.findIndex(c => c.id === courseId);
+    if (idx === -1) return null;
+    courses[idx] = { ...courses[idx], ...updates };
+    this._set(STORAGE_KEYS.COURSES, courses);
+    return courses[idx];
   }
 
   mergeCloudCourses(cloudList) {
@@ -358,7 +379,7 @@ class AttendanceStore {
     return this.getAttendance().filter(a => a.studentId.trim().toUpperCase() === studentId.trim().toUpperCase());
   }
 
-  submitAttendance({ studentId, studentName, passcode, courseId }) {
+  submitAttendance({ studentId, studentName, passcode, courseId, latitude, longitude }) {
     const trimmedId = studentId.trim().toUpperCase();
     const trimmedName = studentName.trim();
     const trimmedCode = passcode.trim();
@@ -411,6 +432,10 @@ class AttendanceStore {
       date: session.date,
       status: status
     };
+    if (typeof latitude === 'number' && typeof longitude === 'number') {
+      newRecord.latitude = latitude;
+      newRecord.longitude = longitude;
+    }
 
     allAttendance.unshift(newRecord);
     this._set(STORAGE_KEYS.ATTENDANCE, allAttendance);
