@@ -62,7 +62,8 @@ class AttendanceStore {
           email: 'teacher@univ.edu',
           password: 'demo123',
           name: 'Dr. Sarah Jenkins',
-          role: 'teacher'
+          role: 'teacher',
+          emailVerified: true
         },
         {
           id: 'u-student-1',
@@ -70,7 +71,8 @@ class AttendanceStore {
           password: 'demo123',
           name: 'Alex Rivera',
           studentId: 'STU-2024-042',
-          role: 'student'
+          role: 'student',
+          emailVerified: true
         }
       ];
 
