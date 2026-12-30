@@ -1,0 +1,10 @@
+{
+  "rules": {
+    "attendanceHub": {
+      "v1": {
+        ".read": true,
+        ".write": true
+      }
+    }
+  }
+}
