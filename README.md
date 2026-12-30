@@ -12,7 +12,7 @@ A gorgeous, fast, and intuitive student attendance web application built with **
 - **Configurable Expiry:** Sessions automatically expire after 5, 10, 15, or 30 minutes.
 
 ### 👨‍🏫 Instructor / Teacher Dashboard
-- **Course Management:** Create and switch between courses (CS101, ENG204, MTH201, etc.).
+- **Course Management:** Create, switch, and **delete unnecessary courses** (with cascading cleanup of sessions & attendance records and cloud sync).
 - **Interactive Projector Mode:** Fullscreen mode displaying a giant PIN, scannable QR code, and countdown timer.
 - **Live Attendance Roster:** Real-time updates as students submit attendance, with manual override controls (`Present`, `Late`, `Excused`, `Absent`).
 - **Course Attendance Analytics:** Track overall attendance rates, highlight students below `<75%` with warning badges.
