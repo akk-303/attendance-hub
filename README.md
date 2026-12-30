@@ -34,6 +34,27 @@ A gorgeous, fast, and intuitive student attendance web application built with **
 - **Toast Notifications:** Real-time alerts for actions and errors.
 - **Preloaded Demo Accounts & Data:** Ready to test immediately.
 
+### ☁️ Cloud Sync (Firebase Realtime Database)
+- **Cross-Device Live Roster:** Teacher starts a session → QR code syncs to Firebase → students on their phones scan the QR and check in → the teacher's Live Roster and Projector Mode update in real time automatically.
+- **Offline-First with Fallback:** If Firebase is unreachable or not configured, the app continues working locally via `localStorage` (plus instant same-browser multi-tab sync via `BroadcastChannel`).
+- **Two Ways to Configure:**
+  1. Paste your Firebase Web App config in **`js/firebase-config.js`** (applies to all visitors automatically), or
+  2. Click the **Cloud Sync** button in the navigation bar and paste your Firebase config JSON in-app.
+- **Required Realtime Database Rules:**
+```json
+{
+  "rules": {
+    "attendanceHub": {
+      "v1": {
+        ".read": true,
+        ".write": true
+      }
+    }
+  }
+}
+```
+- **QR URL Auto-Check-In:** Scanning the projector QR with a phone camera opens the app with `?course=...&code=...` prefilled and opens Fast Guest Check-in automatically if not signed in.
+
 ---
 
 ## 🚀 How to Run
@@ -42,6 +63,7 @@ Because this is a standalone web application, **no server or package installatio
 
 1. Simply double-click **`index.html`** or right-click and select **Open with... (Chrome / Edge / Firefox / Brave)**.
 2. Alternatively, serve it via any static file server or host it for free on GitHub Pages, Vercel, or Netlify.
+3. Live deployed version: **https://akk-303.github.io/attendance-hub/**
 
 ---
 
@@ -74,5 +96,7 @@ Attendance_app/
     ├── teacher.js          # Teacher dashboard, projector mode, roster, CSV export
     ├── student.js          # Student check-in, PIN entry, stats & guest check-in
     ├── qr-helper.js        # ISO/IEC QR code generator & camera scanner
+    ├── firebase-config.js  # Firebase Web App config (for automatic Cloud Sync)
+    ├── firebase-sync.js    # Real-time Firebase Realtime Database sync engine
     └── confetti.js         # Canvas celebration particle animation
 ```
