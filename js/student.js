@@ -6,11 +6,22 @@
 class StudentController {
   constructor() {
     this.scanner = null;
+    this.submittingCheckIn = false;
+    this.pendingQr = { code: null, course: null };
+    this.autoOpenedGuest = false;
     this.initListeners();
   }
 
   initListeners() {
     window.addEventListener('attendance-store-updated', () => {
+      if (window.authManager && window.authManager.isStudent()) {
+        this.render();
+      }
+      if (this.pendingQr.code) this.applyPendingQrParams();
+    });
+
+    window.addEventListener('cloud-sync-status-changed', () => {
+      if (this.pendingQr.code) this.applyPendingQrParams();
       if (window.authManager && window.authManager.isStudent()) {
         this.render();
       }
@@ -21,27 +32,65 @@ class StudentController {
     const codeParam = params.get('code');
     const courseParam = params.get('course');
     if (codeParam) {
-      setTimeout(() => {
-        const pinInputs = document.querySelectorAll('.pin-digit-box');
-        if (pinInputs.length === 4) {
-          for (let i = 0; i < 4 && i < codeParam.length; i++) {
-            pinInputs[i].value = codeParam[i];
-          }
-        }
-        const guestCodeInput = document.getElementById('guest-pin-input');
-        if (guestCodeInput) guestCodeInput.value = codeParam;
+      this.pendingQr = { code: codeParam.trim(), course: courseParam ? courseParam.trim() : null };
+      window.addEventListener('load', () => {
+        setTimeout(() => this.applyPendingQrParams(), 400);
+      });
+    }
+  }
 
-        if (courseParam) {
-          const courseSelect = document.getElementById('student-course-select');
-          if (courseSelect) courseSelect.value = courseParam;
+  applyPendingQrParams() {
+    const { code, course } = this.pendingQr;
+    if (!code) return;
+
+    const pinInputs = document.querySelectorAll('.pin-digit-box');
+    if (pinInputs.length === 4) {
+      for (let i = 0; i < 4 && i < code.length; i++) {
+        pinInputs[i].value = code[i];
+      }
+    }
+
+    const guestCodeInput = document.getElementById('guest-pin-input');
+    if (guestCodeInput && !guestCodeInput.value) {
+      guestCodeInput.value = code;
+    }
+
+    let resolvedCourseId = course;
+    if (!resolvedCourseId && window.attendanceStore) {
+      const sessions = window.attendanceStore.getSessions();
+      const now = Date.now();
+      const match = sessions.find(s => String(s.code) === code && s.isActive && new Date(s.expiresAt).getTime() > now);
+      if (match) resolvedCourseId = match.courseId;
+    }
+
+    if (resolvedCourseId) {
+      const courseSelect = document.getElementById('student-course-select');
+      if (courseSelect) {
+        if (Array.from(courseSelect.options).some(o => o.value === resolvedCourseId)) {
+          courseSelect.value = resolvedCourseId;
+        } else {
+          courseSelect.dataset.qrPending = resolvedCourseId;
         }
-      }, 500);
+      }
+    }
+
+    // If opening from a scanned QR URL while logged out, open prefilled Guest Check-in
+    if (!window.authManager || !window.authManager.getCurrentUser()) {
+      if (!this.autoOpenedGuest && window.app) {
+        this.autoOpenedGuest = true;
+        this.prefillGuestProfile();
+        window.app.openModal('guest-checkin-modal');
+        window.app.showToast(`QR code detected (${code}) — enter your details to mark attendance!`, 'info');
+      }
     }
   }
 
   init() {
     this.render();
     this.setupPinInputBoxes();
+    if (this.pendingQr.code) {
+      setTimeout(() => this.applyPendingQrParams(), 100);
+    }
   }
 
   setupPinInputBoxes() {
@@ -98,6 +147,7 @@ class StudentController {
     if (!select) return;
 
     const courses = window.attendanceStore.getCourses();
+    const previousValue = select.value;
     select.innerHTML = '<option value="">-- Any Active Class Session --</option>';
     courses.forEach(c => {
       const opt = document.createElement('option');
@@ -105,6 +155,11 @@ class StudentController {
       opt.textContent = `${c.code}: ${c.title}`;
       select.appendChild(opt);
     });
+
+    const preferred = select.dataset.qrPending || (this.pendingQr && this.pendingQr.course) || previousValue;
+    if (preferred && Array.from(select.options).some(o => o.value === preferred)) {
+      select.value = preferred;
+    }
   }
 
   renderPersonalStats(studentId) {
@@ -161,7 +216,8 @@ class StudentController {
     }).join('');
   }
 
-  handleSubmitStudentCheckin() {
+  async handleSubmitStudentCheckin() {
+    if (this.submittingCheckIn) return;
     const user = window.authManager.getCurrentUser();
     if (!user) {
       window.app.showToast('Please sign in or use Fast Guest Check-in.', 'error');
@@ -175,36 +231,59 @@ class StudentController {
     }
 
     const courseSelect = document.getElementById('student-course-select');
-    const courseId = courseSelect ? courseSelect.value : null;
+    const courseId = courseSelect && courseSelect.value ? courseSelect.value : null;
+    const studentId = user.studentId || 'STU-' + user.name.replace(/\s+/g, '').toUpperCase();
 
-    const res = window.attendanceStore.submitAttendance({
-      studentId: user.studentId || 'STU-' + user.name.replace(/\s+/g, '').toUpperCase(),
-      studentName: user.name,
-      passcode: pin,
-      courseId: courseId
-    });
+    this.submittingCheckIn = true;
+    try {
+      let res = null;
+      if (window.cloudSync && window.cloudSync.isConnected()) {
+        try {
+          res = await window.cloudSync.submitAttendanceRemote({
+            studentId,
+            studentName: user.name,
+            passcode: pin,
+            courseId
+          });
+        } catch (cloudErr) {
+          console.warn('Cloud check-in failed, falling back to local:', cloudErr);
+          window.app.showToast('Cloud sync unreachable — saving attendance locally.', 'info');
+        }
+      }
+      if (!res) {
+        res = window.attendanceStore.submitAttendance({
+          studentId,
+          studentName: user.name,
+          passcode: pin,
+          courseId
+        });
+      }
 
-    if (res.success) {
-      // Fire celebratory confetti!
-      if (window.confetti) window.confetti.fire();
-      this.clearPinBoxes();
-      window.app.showSuccessModal({
-        studentName: user.name,
-        studentId: user.studentId,
-        courseName: res.courseName,
-        courseCode: res.courseCode,
-        status: res.status,
-        timestamp: res.record.timestamp
-      });
-      this.render();
-    } else {
-      window.app.showToast(res.message, 'error');
+      if (res && res.success) {
+        // Fire celebratory confetti!
+        if (window.confetti) window.confetti.fire();
+        this.clearPinBoxes();
+        window.app.showSuccessModal({
+          studentName: user.name,
+          studentId,
+          courseName: res.courseName,
+          courseCode: res.courseCode,
+          status: res.status,
+          timestamp: res.record.timestamp
+        });
+        this.render();
+      } else {
+        window.app.showToast((res && res.message) || 'Check-in failed.', 'error');
+      }
+    } finally {
+      this.submittingCheckIn = false;
     }
   }
 
   // --- Fast Guest Check-in (No Account Required) ---
-  handleGuestCheckin(e) {
+  async handleGuestCheckin(e) {
     if (e) e.preventDefault();
+    if (this.submittingCheckIn) return;
     const idInput = document.getElementById('guest-student-id');
     const nameInput = document.getElementById('guest-student-name');
     const pinInput = document.getElementById('guest-pin-input');
@@ -221,26 +300,46 @@ class StudentController {
     // Cache to localStorage for fast future autofill
     localStorage.setItem('attendance_guest_profile', JSON.stringify({ studentId, studentName }));
 
-    const res = window.attendanceStore.submitAttendance({
-      studentId,
-      studentName,
-      passcode
-    });
+    this.submittingCheckIn = true;
+    try {
+      let res = null;
+      if (window.cloudSync && window.cloudSync.isConnected()) {
+        try {
+          res = await window.cloudSync.submitAttendanceRemote({
+            studentId,
+            studentName,
+            passcode
+          });
+        } catch (cloudErr) {
+          console.warn('Cloud guest check-in failed, falling back to local:', cloudErr);
+          window.app.showToast('Cloud sync unreachable — saving attendance locally.', 'info');
+        }
+      }
+      if (!res) {
+        res = window.attendanceStore.submitAttendance({
+          studentId,
+          studentName,
+          passcode
+        });
+      }
 
-    if (res.success) {
-      if (window.confetti) window.confetti.fire();
-      window.app.closeModal('guest-checkin-modal');
-      window.app.showSuccessModal({
-        studentName,
-        studentId,
-        courseName: res.courseName,
-        courseCode: res.courseCode,
-        status: res.status,
-        timestamp: res.record.timestamp
-      });
-      if (pinInput) pinInput.value = '';
-    } else {
-      window.app.showToast(res.message, 'error');
+      if (res && res.success) {
+        if (window.confetti) window.confetti.fire();
+        window.app.closeModal('guest-checkin-modal');
+        window.app.showSuccessModal({
+          studentName,
+          studentId,
+          courseName: res.courseName,
+          courseCode: res.courseCode,
+          status: res.status,
+          timestamp: res.record.timestamp
+        });
+        if (pinInput) pinInput.value = '';
+      } else {
+        window.app.showToast((res && res.message) || 'Check-in failed.', 'error');
+      }
+    } finally {
+      this.submittingCheckIn = false;
     }
   }
 
