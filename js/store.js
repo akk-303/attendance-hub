@@ -1,0 +1,437 @@
+/**
+ * Unified Data Store - AttendanceHub
+ * Manages courses, sessions, attendance records, and seed data with LocalStorage persistence.
+ */
+
+const STORAGE_KEYS = {
+  USERS: 'attendance_users',
+  COURSES: 'attendance_courses',
+  SESSIONS: 'attendance_sessions',
+  ATTENDANCE: 'attendance_records',
+  CURRENT_USER: 'attendance_current_user',
+  THEME: 'attendance_theme'
+};
+
+class AttendanceStore {
+  constructor() {
+    this.initDemoData();
+  }
+
+  // Initialize realistic demo dataset if first time
+  initDemoData(force = false) {
+    if (force || !localStorage.getItem(STORAGE_KEYS.COURSES)) {
+      const demoCourses = [
+        {
+          id: 'c-cs101',
+          code: 'CS101',
+          title: 'Introduction to Computer Science',
+          instructor: 'Dr. Sarah Jenkins',
+          schedule: 'Mon / Wed 10:00 AM - 11:30 AM',
+          room: 'Hall B-102'
+        },
+        {
+          id: 'c-eng204',
+          code: 'ENG204',
+          title: 'Software Engineering & Architecture',
+          instructor: 'Dr. Sarah Jenkins',
+          schedule: 'Tue / Thu 02:00 PM - 03:30 PM',
+          room: 'Lab 4'
+        },
+        {
+          id: 'c-mth201',
+          code: 'MTH201',
+          title: 'Discrete Mathematics & Probability',
+          instructor: 'Prof. Marcus Vance',
+          schedule: 'Fri 09:00 AM - 12:00 PM',
+          room: 'Lecture Hall 1'
+        }
+      ];
+
+      const demoUsers = [
+        {
+          id: 'u-teacher-1',
+          email: 'teacher@univ.edu',
+          password: 'demo123',
+          name: 'Dr. Sarah Jenkins',
+          role: 'teacher'
+        },
+        {
+          id: 'u-student-1',
+          email: 'alex@student.edu',
+          password: 'demo123',
+          name: 'Alex Rivera',
+          studentId: 'STU-2024-042',
+          role: 'student'
+        }
+      ];
+
+      // Sample roster students
+      const rosterStudents = [
+        { id: 'STU-2024-042', name: 'Alex Rivera' },
+        { id: 'STU-2024-001', name: 'Emma Watson' },
+        { id: 'STU-2024-002', name: 'Liam Chen' },
+        { id: 'STU-2024-003', name: 'Sophia Rodriguez' },
+        { id: 'STU-2024-004', name: 'Noah Patel' },
+        { id: 'STU-2024-005', name: 'Olivia Taylor' },
+        { id: 'STU-2024-006', name: 'Lucas Bennett' },
+        { id: 'STU-2024-007', name: 'Mia Tanaka' }
+      ];
+
+      // Create historical sessions
+      const demoSessions = [
+        {
+          id: 's-hist-1',
+          courseId: 'c-cs101',
+          code: '3912',
+          date: '2026-11-16',
+          startTime: '10:00 AM',
+          durationMinutes: 10,
+          expiresAt: new Date(Date.now() - 6 * 24 * 3600 * 1000).toISOString(),
+          isActive: false
+        },
+        {
+          id: 's-hist-2',
+          courseId: 'c-cs101',
+          code: '7721',
+          date: '2026-11-18',
+          startTime: '10:00 AM',
+          durationMinutes: 10,
+          expiresAt: new Date(Date.now() - 4 * 24 * 3600 * 1000).toISOString(),
+          isActive: false
+        },
+        {
+          id: 's-hist-3',
+          courseId: 'c-cs101',
+          code: '8402',
+          date: '2026-11-20',
+          startTime: '10:00 AM',
+          durationMinutes: 10,
+          expiresAt: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString(),
+          isActive: false
+        }
+      ];
+
+      // Create historical attendance records
+      const demoAttendance = [];
+      demoSessions.forEach((sess, sIdx) => {
+        rosterStudents.forEach((stu, stuIdx) => {
+          // Give realistic variation: Lucas Bennett has low attendance (<75%)
+          let status = 'Present';
+          if (stu.id === 'STU-2024-006' && sIdx >= 1) {
+            status = 'Absent';
+          } else if (stuIdx === 4 && sIdx === 2) {
+            status = 'Late';
+          }
+
+          demoAttendance.push({
+            id: 'att-' + sess.id + '-' + stu.id,
+            sessionId: sess.id,
+            courseId: sess.courseId,
+            studentId: stu.id,
+            studentName: stu.name,
+            timestamp: new Date(new Date(sess.date).getTime() + (sIdx * 60 + stuIdx * 2) * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            date: sess.date,
+            status: status
+          });
+        });
+      });
+
+      // Save to localStorage
+      localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(demoUsers));
+      localStorage.setItem(STORAGE_KEYS.COURSES, JSON.stringify(demoCourses));
+      localStorage.setItem(STORAGE_KEYS.SESSIONS, JSON.stringify(demoSessions));
+      localStorage.setItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify(demoAttendance));
+      this.broadcastChange();
+    }
+  }
+
+  // --- Helpers ---
+  _get(key) {
+    try {
+      return JSON.parse(localStorage.getItem(key)) || [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  _set(key, val) {
+    localStorage.setItem(key, JSON.stringify(val));
+    this.broadcastChange();
+  }
+
+  broadcastChange() {
+    window.dispatchEvent(new CustomEvent('attendance-store-updated'));
+  }
+
+  // --- Courses ---
+  getCourses() {
+    return this._get(STORAGE_KEYS.COURSES);
+  }
+
+  getCourseById(courseId) {
+    return this.getCourses().find(c => c.id === courseId);
+  }
+
+  createCourse(courseData) {
+    const courses = this.getCourses();
+    const newCourse = {
+      id: 'c-' + Date.now().toString(36),
+      code: courseData.code.trim().toUpperCase(),
+      title: courseData.title.trim(),
+      instructor: courseData.instructor || 'Instructor',
+      schedule: courseData.schedule || 'TBD',
+      room: courseData.room || 'Room 101'
+    };
+    courses.push(newCourse);
+    this._set(STORAGE_KEYS.COURSES, courses);
+    return newCourse;
+  }
+
+  // --- Sessions ---
+  getSessions() {
+    return this._get(STORAGE_KEYS.SESSIONS);
+  }
+
+  getActiveSession(courseId) {
+    const sessions = this.getSessions();
+    const now = Date.now();
+    return sessions.find(s => {
+      const matchCourse = courseId ? s.courseId === courseId : true;
+      const notExpired = new Date(s.expiresAt).getTime() > now;
+      return matchCourse && s.isActive && notExpired;
+    });
+  }
+
+  startSession(courseId, durationMinutes = 10) {
+    // End any currently active session for this course first
+    const sessions = this.getSessions();
+    sessions.forEach(s => {
+      if (s.courseId === courseId && s.isActive) {
+        s.isActive = false;
+      }
+    });
+
+    // Generate random 4-digit PIN
+    const code = Math.floor(1000 + Math.random() * 9000).toString();
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + durationMinutes * 60 * 1000).toISOString();
+
+    const newSession = {
+      id: 's-' + Date.now().toString(36),
+      courseId: courseId,
+      code: code,
+      date: now.toISOString().split('T')[0],
+      startTime: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      durationMinutes: durationMinutes,
+      expiresAt: expiresAt,
+      isActive: true
+    };
+
+    sessions.unshift(newSession);
+    this._set(STORAGE_KEYS.SESSIONS, sessions);
+    return newSession;
+  }
+
+  closeSession(sessionId) {
+    const sessions = this.getSessions();
+    const session = sessions.find(s => s.id === sessionId);
+    if (session) {
+      session.isActive = false;
+      this._set(STORAGE_KEYS.SESSIONS, sessions);
+    }
+    return session;
+  }
+
+  // --- Attendance Records ---
+  getAttendance() {
+    return this._get(STORAGE_KEYS.ATTENDANCE);
+  }
+
+  getSessionAttendance(sessionId) {
+    return this.getAttendance().filter(a => a.sessionId === sessionId);
+  }
+
+  getStudentAttendance(studentId) {
+    return this.getAttendance().filter(a => a.studentId.trim().toUpperCase() === studentId.trim().toUpperCase());
+  }
+
+  submitAttendance({ studentId, studentName, passcode, courseId }) {
+    const trimmedId = studentId.trim().toUpperCase();
+    const trimmedName = studentName.trim();
+    const trimmedCode = passcode.trim();
+
+    // Find active session matching code
+    const sessions = this.getSessions();
+    const now = Date.now();
+    
+    // Look for active session
+    let session = sessions.find(s => {
+      const isCodeMatch = s.code === trimmedCode;
+      const matchCourse = courseId ? s.courseId === courseId : true;
+      const isLive = s.isActive && new Date(s.expiresAt).getTime() > now;
+      return isCodeMatch && matchCourse && isLive;
+    });
+
+    if (!session) {
+      // Check if session exists but expired
+      const expiredSession = sessions.find(s => s.code === trimmedCode);
+      if (expiredSession) {
+        return { success: false, message: 'This attendance session has already ended or expired.' };
+      }
+      return { success: false, message: 'Invalid 4-digit Passcode. Please check the projector screen.' };
+    }
+
+    // Check duplicate roll number in this session
+    const allAttendance = this.getAttendance();
+    const alreadySubmitted = allAttendance.some(
+      a => a.sessionId === session.id && a.studentId.toUpperCase() === trimmedId
+    );
+
+    if (alreadySubmitted) {
+      return { 
+        success: false, 
+        message: `Attendance has already been recorded for ${trimmedId} in this session.` 
+      };
+    }
+
+    // Determine status (check if late, e.g. entered in last 2 mins of a 10 min session)
+    const timeRemainingSec = Math.floor((new Date(session.expiresAt).getTime() - now) / 1000);
+    const status = timeRemainingSec < 120 ? 'Late' : 'Present';
+
+    const newRecord = {
+      id: 'att-' + Date.now().toString(36) + '-' + Math.random().toString(36).substr(2, 4),
+      sessionId: session.id,
+      courseId: session.courseId,
+      studentId: trimmedId,
+      studentName: trimmedName,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      date: session.date,
+      status: status
+    };
+
+    allAttendance.unshift(newRecord);
+    this._set(STORAGE_KEYS.ATTENDANCE, allAttendance);
+
+    const course = this.getCourseById(session.courseId);
+
+    return {
+      success: true,
+      record: newRecord,
+      courseName: course ? course.title : 'Course',
+      courseCode: course ? course.code : '',
+      status: status
+    };
+  }
+
+  updateAttendanceStatus(recordId, newStatus) {
+    const records = this.getAttendance();
+    const rec = records.find(r => r.id === recordId);
+    if (rec) {
+      rec.status = newStatus;
+      this._set(STORAGE_KEYS.ATTENDANCE, records);
+      return true;
+    }
+    return false;
+  }
+
+  // Analytics for a course
+  getCourseAnalytics(courseId) {
+    const sessions = this.getSessions().filter(s => s.courseId === courseId);
+    const records = this.getAttendance().filter(a => a.courseId === courseId);
+    const totalSessions = sessions.length;
+
+    // Aggregate by student
+    const studentMap = {};
+    records.forEach(r => {
+      if (!studentMap[r.studentId]) {
+        studentMap[r.studentId] = {
+          studentId: r.studentId,
+          studentName: r.studentName,
+          presentCount: 0,
+          lateCount: 0,
+          absentCount: 0,
+          total: 0
+        };
+      }
+      studentMap[r.studentId].total++;
+      if (r.status === 'Present') studentMap[r.studentId].presentCount++;
+      else if (r.status === 'Late') studentMap[r.studentId].lateCount++;
+      else if (r.status === 'Absent') studentMap[r.studentId].absentCount++;
+    });
+
+    const students = Object.values(studentMap).map(s => {
+      // Rate = (present + late * 0.5) / totalSessions * 100
+      const denominator = Math.max(totalSessions, 1);
+      const effectiveScore = s.presentCount + (s.lateCount * 0.5);
+      const rate = Math.min(100, Math.round((effectiveScore / denominator) * 100));
+      return {
+        ...s,
+        attendanceRate: rate,
+        isLowAttendance: rate < 75
+      };
+    });
+
+    return {
+      totalSessions,
+      totalRecords: records.length,
+      students
+    };
+  }
+
+  // Student specific overall stats
+  getStudentStats(studentId) {
+    const records = this.getStudentAttendance(studentId);
+    const total = records.length;
+    const present = records.filter(r => r.status === 'Present').length;
+    const late = records.filter(r => r.status === 'Late').length;
+    const absent = records.filter(r => r.status === 'Absent').length;
+    const rate = total === 0 ? 0 : Math.round(((present + late * 0.5) / total) * 100);
+
+    return {
+      total,
+      present,
+      late,
+      absent,
+      rate
+    };
+  }
+
+  // Export to CSV
+  exportCSV(courseId) {
+    const course = this.getCourseById(courseId);
+    const records = courseId 
+      ? this.getAttendance().filter(r => r.courseId === courseId) 
+      : this.getAttendance();
+
+    if (records.length === 0) {
+      return false;
+    }
+
+    const headers = ['Record ID', 'Course Code', 'Student ID', 'Student Name', 'Date', 'Time', 'Status'];
+    const rows = records.map(r => {
+      const c = this.getCourseById(r.courseId);
+      return [
+        `"${r.id}"`,
+        `"${c ? c.code : r.courseId}"`,
+        `"${r.studentId}"`,
+        `"${r.studentName}"`,
+        `"${r.date}"`,
+        `"${r.timestamp}"`,
+        `"${r.status}"`
+      ];
+    });
+
+    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement('a');
+    link.setAttribute('href', encodedUri);
+    const filename = `${course ? course.code : 'All_Courses'}_Attendance_${new Date().toISOString().split('T')[0]}.csv`;
+    link.setAttribute('download', filename);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    return true;
+  }
+}
+
+window.attendanceStore = new AttendanceStore();
