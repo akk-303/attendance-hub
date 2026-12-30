@@ -404,6 +404,99 @@ class AttendanceStore {
     return newSession;
   }
 
+  // --- QR Session Token (works across devices even in Local Mode) ---
+  computeQrSessionSig(courseId, code, sessionId, expMs) {
+    const raw = `${courseId}|${code}|${sessionId}|${expMs}|attendancehub-qr-v1`;
+    let hash1 = 0x811c9dc5;
+    let hash2 = 0x01000193;
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw.charCodeAt(i);
+      hash1 ^= ch;
+      hash1 = Math.imul(hash1, 0x01000193) >>> 0;
+      hash2 = Math.imul(hash2 ^ ch, 0x85ebca6b) >>> 0;
+    }
+    return (hash1.toString(36) + hash2.toString(36)).slice(0, 10);
+  }
+
+  buildCheckinUrl(session) {
+    if (!session) return '';
+    const expMs = new Date(session.expiresAt).getTime();
+    const sig = this.computeQrSessionSig(session.courseId, session.code, session.id, expMs);
+    const base = (typeof window !== 'undefined' && window.location)
+      ? `${window.location.origin}${window.location.pathname}`
+      : '';
+    return `${base}?course=${encodeURIComponent(session.courseId)}&code=${encodeURIComponent(session.code)}&sid=${encodeURIComponent(session.id)}&exp=${expMs}&sig=${sig}`;
+  }
+
+  adoptSessionFromQr(payload = {}) {
+    const courseId = payload.courseId || payload.course || '';
+    const code = payload.code;
+    const sessionId = payload.sessionId || payload.sid || '';
+    const exp = payload.exp;
+    const sig = payload.sig;
+    const courseCode = payload.courseCode || payload.cc || '';
+    const trimmedCode = String(code || '').trim();
+    if (!trimmedCode) return null;
+
+    const expMs = Number(exp);
+    const now = Date.now();
+    if (!expMs || Number.isNaN(expMs) || expMs <= now) {
+      return { valid: false, expired: true };
+    }
+
+    // If signed payload is present, verify signature
+    if (sessionId && sig) {
+      const expected = this.computeQrSessionSig(courseId, trimmedCode, sessionId, expMs);
+      if (String(sig) !== expected) {
+        return { valid: false, invalidSignature: true };
+      }
+    } else if (sessionId && !sig) {
+      return { valid: false, invalidSignature: true };
+    }
+
+    // Ensure course exists locally (if custom course from another device, create lightweight placeholder)
+    let resolvedCourseId = courseId || 'c-cs101';
+    if (courseId && !this.getCourseById(courseId)) {
+      const courses = this.getCourses();
+      courses.push({
+        id: courseId,
+        code: (courseCode || 'CLASS').toUpperCase(),
+        title: courseCode ? `${courseCode} (Synced from QR)` : 'Active Class',
+        instructor: 'Instructor',
+        schedule: 'Live Session',
+        room: 'Classroom'
+      });
+      localStorage.setItem(STORAGE_KEYS.COURSES, JSON.stringify(courses));
+    }
+
+    const sessions = this.getSessions();
+    const resolvedSessionId = sessionId || ('s-qr-' + trimmedCode + '-' + expMs);
+    const existingIdx = sessions.findIndex(s => s.id === resolvedSessionId || (String(s.code) === trimmedCode && s.isActive));
+
+    const sessionObj = {
+      id: resolvedSessionId,
+      courseId: resolvedCourseId,
+      code: trimmedCode,
+      date: new Date(now).toISOString().split('T')[0],
+      startTime: new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      durationMinutes: Math.max(1, Math.round((expMs - now) / 60000)),
+      expiresAt: new Date(expMs).toISOString(),
+      isActive: true,
+      fromQr: true
+    };
+
+    if (existingIdx === -1) {
+      sessions.unshift(sessionObj);
+      localStorage.setItem(STORAGE_KEYS.SESSIONS, JSON.stringify(sessions));
+    } else {
+      sessions[existingIdx] = { ...sessions[existingIdx], ...sessionObj };
+      localStorage.setItem(STORAGE_KEYS.SESSIONS, JSON.stringify(sessions));
+    }
+
+    this.broadcastChange();
+    return { valid: true, session: sessionObj };
+  }
+
   closeSession(sessionId) {
     const sessions = this.getSessions();
     const session = sessions.find(s => s.id === sessionId);
@@ -443,27 +536,32 @@ class AttendanceStore {
   }
 
   submitAttendance({ studentId, studentName, passcode, courseId, latitude, longitude }) {
-    const trimmedId = studentId.trim().toUpperCase();
-    const trimmedName = studentName.trim();
-    const trimmedCode = passcode.trim();
+    const trimmedId = String(studentId || '').trim().toUpperCase();
+    const trimmedName = String(studentName || '').trim();
+    const trimmedCode = String(passcode || '').replace(/\D/g, '').trim();
 
     // Find active session matching code
     const sessions = this.getSessions();
     const now = Date.now();
-    
-    // Look for active session
-    let session = sessions.find(s => {
-      const isCodeMatch = s.code === trimmedCode;
-      const matchCourse = courseId ? s.courseId === courseId : true;
-      const isLive = s.isActive && new Date(s.expiresAt).getTime() > now;
-      return isCodeMatch && matchCourse && isLive;
-    });
+
+    const isLiveSession = (s) => s && s.isActive && new Date(s.expiresAt).getTime() > now;
+    const codeMatches = (s) => String(s.code || '').trim() === trimmedCode;
+
+    // Prefer matching courseId if provided, but fall back to any live session with the code
+    let session = sessions.find(s => isLiveSession(s) && codeMatches(s) && (!courseId || s.courseId === courseId))
+      || sessions.find(s => isLiveSession(s) && codeMatches(s));
 
     if (!session) {
-      // Check if session exists but expired
-      const expiredSession = sessions.find(s => s.code === trimmedCode);
+      const expiredSession = sessions.find(s => codeMatches(s));
       if (expiredSession) {
         return { success: false, message: 'This attendance session has already ended or expired.' };
+      }
+      const anyActive = sessions.some(isLiveSession);
+      if (!anyActive) {
+        return {
+          success: false,
+          message: 'No active session found on this device. Scan the teacher\'s QR code or connect Firebase Cloud Sync (top bar) to check in across devices.'
+        };
       }
       return { success: false, message: 'Invalid 4-digit Passcode. Please check the projector screen.' };
     }
