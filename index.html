@@ -1,0 +1,646 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AttendanceHub — Modern Online Student Attendance</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/styles.css">
+  <link rel="stylesheet" href="css/components.css">
+</head>
+<body>
+  <!-- Canvas Confetti Layer -->
+  <canvas id="confetti-canvas"></canvas>
+
+  <div class="app-container">
+    <!-- Navbar Header -->
+    <header class="navbar">
+      <a href="#" class="nav-brand" onclick="window.app.syncAuthState(); return false;">
+        <div class="brand-icon">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
+            <circle cx="9" cy="7" r="4"></circle>
+            <polyline points="16 11 18 13 22 9"></polyline>
+          </svg>
+        </div>
+        <span>Attendance<span style="color: var(--accent-primary);">Hub</span></span>
+      </a>
+
+      <!-- Center Role Switcher (Visible when logged in) -->
+      <div class="nav-center">
+        <div id="nav-role-pills" class="role-pill-group" style="display: none;">
+          <button id="pill-teacher" class="role-pill" onclick="window.app.switchRole('teacher')">
+            Teacher Mode
+          </button>
+          <button id="pill-student" class="role-pill" onclick="window.app.switchRole('student')">
+            Student Mode
+          </button>
+        </div>
+      </div>
+
+      <!-- Right Nav Actions -->
+      <div class="nav-actions">
+        <!-- Quick Guest Button -->
+        <button class="btn btn-secondary btn-sm" onclick="window.app.openModal('guest-checkin-modal'); window.studentController.prefillGuestProfile();">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"></path><polyline points="10 17 15 12 10 7"></polyline><line x1="15" y1="12" x2="3" y2="12"></line></svg>
+          Guest Check-in
+        </button>
+
+        <!-- Theme Toggle -->
+        <button id="theme-toggle-btn" class="btn-icon" title="Toggle Dark/Light Mode">
+          <span id="theme-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+          </span>
+        </button>
+
+        <!-- User Profile Badge -->
+        <div id="nav-user-badge" class="user-badge" style="display: none;">
+          <div id="nav-user-avatar" class="user-avatar">T</div>
+          <div class="user-info">
+            <span id="nav-user-name" class="user-name">User</span>
+            <span id="nav-user-role" class="user-role">Role</span>
+          </div>
+        </div>
+
+        <!-- Auth Buttons -->
+        <button id="nav-login-btn" class="btn btn-primary btn-sm" onclick="window.app.syncAuthState();">
+          Sign In
+        </button>
+        <button id="nav-logout-btn" class="btn btn-secondary btn-sm" style="display: none;" onclick="window.authManager.logout();">
+          Sign Out
+        </button>
+      </div>
+    </header>
+
+    <!-- VIEW 1: AUTHENTICATION / EMAIL LOGIN VIEW -->
+    <main id="auth-view" class="view-panel active">
+      <div style="max-width: 480px; margin: 2rem auto 0; text-align: center;">
+        <div style="margin-bottom: 2rem;">
+          <h1 class="heading-hero">Online Attendance, <br><span class="text-gradient">Effortless & Fast</span></h1>
+          <p class="heading-sub">Sign in with your email or jump in immediately with 1-click demo accounts.</p>
+        </div>
+
+        <div class="glass-panel" style="padding: 2.25rem;">
+          <!-- Auth Mode Toggle Tabs -->
+          <div style="display: flex; gap: 0.5rem; margin-bottom: 1.5rem; background: rgba(0,0,0,0.06); padding: 0.3rem; border-radius: var(--radius-md);">
+            <button id="tab-btn-signin" class="btn btn-sm" style="flex: 1; background: var(--accent-primary); color: #fff;" onclick="switchAuthTab('signin')">Sign In</button>
+            <button id="tab-btn-signup" class="btn btn-sm" style="flex: 1; background: transparent; color: var(--text-secondary);" onclick="switchAuthTab('signup')">Create Account</button>
+          </div>
+
+          <!-- Sign In Form -->
+          <form id="form-signin" onsubmit="handleFormLogin(event)">
+            <div class="form-group">
+              <label class="form-label" for="signin-email">Email Address</label>
+              <input type="email" id="signin-email" class="form-input" placeholder="e.g. teacher@univ.edu" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="signin-password">Password</label>
+              <input type="password" id="signin-password" class="form-input" placeholder="••••••••" required>
+            </div>
+            <button type="submit" class="btn btn-primary btn-full btn-lg" style="margin-top: 0.5rem;">
+              Sign In to Dashboard
+            </button>
+          </form>
+
+          <!-- Sign Up Form (Hidden by default) -->
+          <form id="form-signup" style="display: none;" onsubmit="handleFormRegister(event)">
+            <div class="form-group">
+              <label class="form-label" for="signup-name">Full Name</label>
+              <input type="text" id="signup-name" class="form-input" placeholder="e.g. Alex Rivera" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="signup-email">Email Address</label>
+              <input type="email" id="signup-email" class="form-input" placeholder="e.g. alex@student.edu" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="signup-password">Password</label>
+              <input type="password" id="signup-password" class="form-input" placeholder="••••••••" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="signup-role">Account Type</label>
+              <select id="signup-role" class="form-select" onchange="toggleStudentIdField(this.value)">
+                <option value="student">Student</option>
+                <option value="teacher">Teacher / Instructor</option>
+              </select>
+            </div>
+            <div id="signup-student-id-group" class="form-group">
+              <label class="form-label" for="signup-student-id">Student ID / Roll No</label>
+              <input type="text" id="signup-student-id" class="form-input" placeholder="e.g. STU-2024-042">
+            </div>
+            <button type="submit" class="btn btn-emerald btn-full btn-lg" style="margin-top: 0.5rem;">
+              Create Free Account
+            </button>
+          </form>
+
+          <!-- Divider -->
+          <div style="display: flex; align-items: center; gap: 1rem; margin: 1.75rem 0;">
+            <div style="flex: 1; height: 1px; background: var(--glass-border);"></div>
+            <span style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700; letter-spacing: 0.05em;">Or Instant Demo</span>
+            <div style="flex: 1; height: 1px; background: var(--glass-border);"></div>
+          </div>
+
+          <!-- Instant Demo Buttons -->
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
+            <button class="btn btn-secondary" onclick="window.authManager.loginAsDemoTeacher(); window.app.showToast('Logged in as Dr. Sarah Jenkins (Teacher)', 'success');">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg>
+              Demo Teacher
+            </button>
+            <button class="btn btn-secondary" onclick="window.authManager.loginAsDemoStudent(); window.app.showToast('Logged in as Alex Rivera (Student)', 'success');">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
+              Demo Student
+            </button>
+          </div>
+
+          <!-- Fast Guest Check-in Link -->
+          <div style="margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px dashed var(--glass-border);">
+            <p style="font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 0.75rem;">Need to give attendance right now without an account?</p>
+            <button class="btn btn-secondary btn-sm btn-full" onclick="window.app.openModal('guest-checkin-modal'); window.studentController.prefillGuestProfile();">
+              Launch Fast 5-Second Guest Check-in
+            </button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- VIEW 2: TEACHER DASHBOARD VIEW -->
+    <main id="teacher-view" class="view-panel">
+      <!-- Welcome & Course Selector Bar -->
+      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem; margin-bottom: 1.75rem;">
+        <div>
+          <h1 class="heading-hero" style="margin-bottom: 0.25rem;">Instructor Dashboard</h1>
+          <p class="heading-sub" style="margin-bottom: 0;">Manage your courses, launch interactive session screens, and track live attendance.</p>
+        </div>
+        <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+          <select id="teacher-course-select" class="form-select" style="min-width: 240px; font-weight: 600;">
+            <!-- Populated dynamically -->
+          </select>
+          <button class="btn btn-secondary" onclick="window.app.openModal('add-course-modal')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+            New Course
+          </button>
+          <button class="btn btn-secondary" onclick="window.teacherController.handleExportCSV()" title="Export Attendance Records to CSV">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+            Export CSV
+          </button>
+        </div>
+      </div>
+
+      <!-- Quick Metrics Grid -->
+      <section class="grid-stats">
+        <div class="glass-panel stat-card">
+          <div class="stat-icon" style="background: rgba(99, 102, 241, 0.15); color: var(--accent-primary);">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>
+          </div>
+          <div>
+            <div id="stat-total-courses" class="stat-val">3</div>
+            <div class="stat-label">Active Courses</div>
+          </div>
+        </div>
+
+        <div class="glass-panel stat-card">
+          <div class="stat-icon" style="background: rgba(16, 185, 129, 0.15); color: var(--accent-emerald);">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+          </div>
+          <div>
+            <div id="stat-active-sessions" class="stat-val">0</div>
+            <div class="stat-label">Live Sessions</div>
+          </div>
+        </div>
+
+        <div class="glass-panel stat-card">
+          <div class="stat-icon" style="background: rgba(6, 182, 212, 0.15); color: var(--accent-cyan);">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+          </div>
+          <div>
+            <div id="stat-today-checkins" class="stat-val">0</div>
+            <div class="stat-label">Today's Check-ins</div>
+          </div>
+        </div>
+
+        <div class="glass-panel stat-card">
+          <div class="stat-icon" style="background: rgba(244, 63, 94, 0.15); color: var(--accent-rose);">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+          </div>
+          <div>
+            <div id="stat-low-attendance" class="stat-val">0</div>
+            <div class="stat-label">&lt;75% Attendance Alerts</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Active Attendance Launcher Card -->
+      <section id="teacher-session-container" style="margin-bottom: 2rem;">
+        <!-- Injected via teacher.js -->
+      </section>
+
+      <!-- Two-column Lower Section: Live Roster + Analytics -->
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 1.5rem;">
+        <!-- Live Roster Card -->
+        <div class="glass-panel" style="padding: 1.5rem;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem;">
+            <div>
+              <h3 style="font-size: 1.15rem; font-weight: 700;">Live Session Roster</h3>
+              <p style="font-size: 0.8rem; color: var(--text-muted);">Real-time check-ins and status overrides</p>
+            </div>
+            <span id="roster-attendee-count" class="badge badge-present">0 Students</span>
+          </div>
+
+          <div class="table-responsive">
+            <table class="modern-table">
+              <thead>
+                <tr>
+                  <th>Roll / ID</th>
+                  <th>Student Name</th>
+                  <th>Recorded At</th>
+                  <th>Status</th>
+                  <th style="text-align: right;">Action</th>
+                </tr>
+              </thead>
+              <tbody id="teacher-roster-tbody">
+                <!-- Injected via teacher.js -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Student Attendance Analytics & Alerts -->
+        <div class="glass-panel" style="padding: 1.5rem;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem;">
+            <div>
+              <h3 style="font-size: 1.15rem; font-weight: 700;">Course Attendance Register</h3>
+              <p style="font-size: 0.8rem; color: var(--text-muted);">Overall percentages and warning thresholds</p>
+            </div>
+            <span class="badge" style="background: rgba(99, 102, 241, 0.15); color: var(--accent-primary);">Min. 75% Required</span>
+          </div>
+
+          <div class="table-responsive">
+            <table class="modern-table">
+              <thead>
+                <tr>
+                  <th>Student ID</th>
+                  <th>Name</th>
+                  <th>Attendance History</th>
+                  <th>Rate (%)</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="teacher-analytics-tbody">
+                <!-- Injected via teacher.js -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- VIEW 3: STUDENT DASHBOARD VIEW -->
+    <main id="student-view" class="view-panel">
+      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem; margin-bottom: 1.75rem;">
+        <div>
+          <h1 class="heading-hero" style="margin-bottom: 0.25rem;">Student Attendance Portal</h1>
+          <p class="heading-sub" style="margin-bottom: 0;">Submit attendance in seconds and monitor your class standing.</p>
+        </div>
+      </div>
+
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 1.5rem; margin-bottom: 2rem;">
+        <!-- Check-in Action Card -->
+        <div class="glass-panel" style="padding: 2rem; text-align: center;">
+          <div style="display: inline-flex; align-items: center; justify-content: center; width: 60px; height: 60px; border-radius: 50%; background: rgba(16, 185, 129, 0.15); color: var(--accent-emerald); margin-bottom: 1rem;">
+            <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>
+          </div>
+          <h3 style="font-size: 1.35rem; font-weight: 800; margin-bottom: 0.35rem;">Mark Your Attendance</h3>
+          <p style="color: var(--text-secondary); font-size: 0.9rem; margin-bottom: 1.25rem;">
+            Enter the 4-digit code shown on the screen, or scan the QR code with your camera.
+          </p>
+
+          <!-- Select Course if Multiple -->
+          <div class="form-group" style="max-width: 340px; margin: 0 auto 1rem;">
+            <select id="student-course-select" class="form-select">
+              <!-- Populated dynamically -->
+            </select>
+          </div>
+
+          <!-- 4-Digit PIN Boxes -->
+          <div class="pin-input-container">
+            <input type="text" maxlength="1" class="pin-digit-box" inputmode="numeric" pattern="[0-9]*" autofocus>
+            <input type="text" maxlength="1" class="pin-digit-box" inputmode="numeric" pattern="[0-9]*">
+            <input type="text" maxlength="1" class="pin-digit-box" inputmode="numeric" pattern="[0-9]*">
+            <input type="text" maxlength="1" class="pin-digit-box" inputmode="numeric" pattern="[0-9]*">
+          </div>
+
+          <!-- Action Buttons -->
+          <div style="display: flex; gap: 0.75rem; justify-content: center; flex-wrap: wrap;">
+            <button class="btn btn-emerald btn-lg" onclick="window.studentController.handleSubmitStudentCheckin()">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>
+              Mark Present
+            </button>
+            <button class="btn btn-secondary btn-lg" onclick="window.studentController.openCameraScanner('student')">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
+              Scan QR
+            </button>
+          </div>
+        </div>
+
+        <!-- Personal Attendance Rate Card -->
+        <div class="glass-panel" style="padding: 2rem; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;">
+          <div class="progress-ring-container">
+            <svg class="progress-ring-svg" viewBox="0 0 140 140">
+              <circle class="progress-ring-circle-bg" cx="70" cy="70" r="58" stroke-width="12" fill="transparent" />
+              <circle id="student-progress-circle" class="progress-ring-circle" cx="70" cy="70" r="58" stroke-width="12" fill="transparent" stroke-dasharray="364.4" stroke-dashoffset="36.4" />
+            </svg>
+            <div class="progress-ring-text">
+              <span id="student-rate-val" class="progress-ring-val">90%</span>
+              <span class="progress-ring-label">Overall Rate</span>
+            </div>
+          </div>
+
+          <div style="display: flex; gap: 1.5rem; margin-top: 1.5rem; text-align: center;">
+            <div>
+              <div id="student-total-attended" style="font-size: 1.35rem; font-weight: 800; color: var(--accent-emerald);">3</div>
+              <div style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; font-weight: 600;">Present</div>
+            </div>
+            <div style="width: 1px; background: var(--glass-border);"></div>
+            <div>
+              <div id="student-total-late" style="font-size: 1.35rem; font-weight: 800; color: var(--accent-amber);">0</div>
+              <div style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; font-weight: 600;">Late</div>
+            </div>
+            <div style="width: 1px; background: var(--glass-border);"></div>
+            <div>
+              <div style="font-size: 1.35rem; font-weight: 800; color: var(--accent-primary);">&ge;75%</div>
+              <div style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; font-weight: 600;">Requirement</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Attendance History Table -->
+      <div class="glass-panel" style="padding: 1.75rem;">
+        <h3 style="font-size: 1.15rem; font-weight: 700; margin-bottom: 1.25rem;">Your Attendance History</h3>
+        <div class="table-responsive">
+          <table class="modern-table">
+            <thead>
+              <tr>
+                <th>Course Code</th>
+                <th>Course Title</th>
+                <th>Session Date & Time</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="student-history-tbody">
+              <!-- Injected via student.js -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </main>
+
+    <!-- Footer -->
+    <footer class="app-footer">
+      <p>AttendanceHub — Designed for Seamless Student Check-in & Instructor Ease.</p>
+      <div style="margin-top: 0.5rem; display: flex; gap: 1rem; justify-content: center; font-size: 0.8rem;">
+        <a href="#" onclick="window.app.resetAllData(); return false;" style="color: var(--text-muted);">Reset Demo Data</a>
+      </div>
+    </footer>
+  </div>
+
+  <!-- ==================== MODALS & OVERLAYS ==================== -->
+
+  <!-- 1. FULLSCREEN PROJECTOR OVERLAY (TEACHER SCREEN) -->
+  <div id="projector-modal" class="projector-overlay">
+    <button class="modal-close" style="position: absolute; top: 1.5rem; right: 1.5rem; width: 44px; height: 44px; font-size: 1.5rem;" onclick="window.teacherController.closeProjectorOverlay()" title="Close Projector Mode (Esc)">
+      &times;
+    </button>
+    <div style="max-width: 650px; width: 100%;">
+      <span style="font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.15em; font-weight: 700; color: #a5b4fc;">Live Attendance Session</span>
+      <h2 id="projector-course-title" style="font-size: 2rem; font-weight: 800; margin: 0.25rem 0 0.75rem;">Course Title</h2>
+      <p style="font-size: 1.05rem; opacity: 0.85; margin-bottom: 1.25rem;">Scan QR code or enter PIN code at AttendanceHub</p>
+
+      <!-- Gigantic PIN Display -->
+      <div id="projector-pin-code" class="projector-pin">----</div>
+
+      <!-- Scannable Canvas QR Code -->
+      <div class="projector-qr-card">
+        <canvas id="projector-qr-canvas" class="projector-qr-canvas" width="260" height="260"></canvas>
+      </div>
+
+      <!-- Countdown Timer & Controls -->
+      <div>
+        <div class="projector-timer">
+          <span class="timer-pulse"></span>
+          <span id="projector-timer-countdown">10:00 remaining</span>
+        </div>
+      </div>
+
+      <div style="margin-top: 1.75rem;">
+        <button class="btn btn-secondary btn-sm" onclick="window.teacherController.closeProjectorOverlay()">
+          Exit Fullscreen (Esc)
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. CAMERA QR SCANNER MODAL -->
+  <div id="scanner-modal" class="modal-backdrop">
+    <div class="modal-dialog" style="text-align: center;">
+      <div class="modal-header">
+        <h3 class="modal-title">Scan Projector QR Code</h3>
+        <button class="modal-close" onclick="window.studentController.closeCameraScanner()">&times;</button>
+      </div>
+      <p style="color: var(--text-secondary); font-size: 0.9rem; margin-bottom: 1rem;">
+        Point your camera at the screen to autofill your attendance session.
+      </p>
+      <div class="scanner-viewport">
+        <video id="scanner-video-feed" class="scanner-video" playsinline></video>
+        <div class="scanner-crosshair"></div>
+      </div>
+      <button class="btn btn-secondary btn-full" onclick="window.studentController.closeCameraScanner()">
+        Cancel & Enter PIN Manually
+      </button>
+    </div>
+  </div>
+
+  <!-- 3. FAST GUEST CHECK-IN MODAL (NO LOGIN REQUIRED) -->
+  <div id="guest-checkin-modal" class="modal-backdrop">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h3 class="modal-title">Fast Guest Check-in</h3>
+          <p style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.2rem;">Quick 5-second check-in without an account</p>
+        </div>
+        <button class="modal-close" onclick="window.app.closeModal('guest-checkin-modal')">&times;</button>
+      </div>
+
+      <form onsubmit="window.studentController.handleGuestCheckin(event)">
+        <div class="form-group">
+          <label class="form-label" for="guest-student-id">Student ID / Roll Number</label>
+          <input type="text" id="guest-student-id" class="form-input" placeholder="e.g. STU-2024-001" required>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="guest-student-name">Full Name</label>
+          <input type="text" id="guest-student-name" class="form-input" placeholder="e.g. Emma Watson" required>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="guest-pin-input">4-Digit Session Passcode</label>
+          <div style="display: flex; gap: 0.5rem;">
+            <input type="text" id="guest-pin-input" class="form-input" maxlength="4" placeholder="e.g. 4819" style="font-size: 1.25rem; font-weight: 700; letter-spacing: 0.1em; text-align: center;" required>
+            <button type="button" class="btn btn-secondary" onclick="window.studentController.openCameraScanner('guest')" title="Scan QR Code with camera">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
+            </button>
+          </div>
+        </div>
+
+        <button type="submit" class="btn btn-emerald btn-full btn-lg" style="margin-top: 1rem;">
+          Submit Attendance
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 4. ATTENDANCE SUCCESS CELEBRATION MODAL -->
+  <div id="attendance-success-modal" class="modal-backdrop">
+    <div class="modal-dialog" style="text-align: center; max-width: 440px;">
+      <div style="width: 72px; height: 72px; border-radius: 50%; background: linear-gradient(135deg, #10b981 0%, #059669 100%); color: #fff; display: flex; align-items: center; justify-content: center; margin: 0 auto 1.25rem; box-shadow: 0 10px 25px rgba(16, 185, 129, 0.4);">
+        <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="20 6 9 17 4 12"></polyline>
+        </svg>
+      </div>
+
+      <h3 style="font-size: 1.5rem; font-weight: 800; margin-bottom: 0.35rem;">Attendance Recorded!</h3>
+      <p style="color: var(--text-secondary); font-size: 0.95rem; margin-bottom: 1.5rem;">
+        Your presence has been successfully registered for today's lecture.
+      </p>
+
+      <div style="background: rgba(0, 0, 0, 0.04); border: 1px solid var(--glass-border); border-radius: var(--radius-md); padding: 1.25rem; margin-bottom: 1.5rem; text-align: left;">
+        <div style="display: flex; justify-content: space-between; margin-bottom: 0.5rem;">
+          <span style="font-size: 0.8rem; color: var(--text-muted); font-weight: 600;">Student</span>
+          <span id="success-modal-student" style="font-size: 0.85rem; font-weight: 700;">Alex Rivera (STU-042)</span>
+        </div>
+        <div style="display: flex; justify-content: space-between; margin-bottom: 0.5rem;">
+          <span style="font-size: 0.8rem; color: var(--text-muted); font-weight: 600;">Course</span>
+          <span id="success-modal-course" style="font-size: 0.85rem; font-weight: 600;">CS101</span>
+        </div>
+        <div style="display: flex; justify-content: space-between; margin-bottom: 0.5rem;">
+          <span style="font-size: 0.8rem; color: var(--text-muted); font-weight: 600;">Timestamp</span>
+          <span id="success-modal-time" style="font-size: 0.85rem; font-weight: 600;">10:04 AM</span>
+        </div>
+        <div style="display: flex; justify-content: space-between; align-items: center; pt: 0.5rem; border-top: 1px dashed var(--glass-border); margin-top: 0.5rem; padding-top: 0.5rem;">
+          <span style="font-size: 0.8rem; color: var(--text-muted); font-weight: 600;">Recorded Status</span>
+          <span id="success-modal-status" class="badge badge-present">Present</span>
+        </div>
+      </div>
+
+      <button class="btn btn-primary btn-full btn-lg" onclick="window.app.closeModal('attendance-success-modal')">
+        Done
+      </button>
+    </div>
+  </div>
+
+  <!-- 5. CREATE COURSE MODAL -->
+  <div id="add-course-modal" class="modal-backdrop">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 class="modal-title">Create New Course</h3>
+        <button class="modal-close" onclick="window.app.closeModal('add-course-modal')">&times;</button>
+      </div>
+
+      <form onsubmit="window.teacherController.handleCreateCourse(event)">
+        <div class="form-group">
+          <label class="form-label" for="new-course-code">Course Code</label>
+          <input type="text" id="new-course-code" class="form-input" placeholder="e.g. CS205" required>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="new-course-title">Course Title</label>
+          <input type="text" id="new-course-title" class="form-input" placeholder="e.g. Data Structures & Algorithms" required>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="new-course-schedule">Class Schedule</label>
+          <input type="text" id="new-course-schedule" class="form-input" placeholder="e.g. Mon / Wed 11:00 AM - 12:30 PM">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="new-course-room">Classroom / Hall</label>
+          <input type="text" id="new-course-room" class="form-input" placeholder="e.g. Science Complex Hall 3">
+        </div>
+
+        <button type="submit" class="btn btn-primary btn-full btn-lg" style="margin-top: 1rem;">
+          Save Course
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Notification Container -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- Application Scripts -->
+  <script src="js/confetti.js"></script>
+  <script src="js/qr-helper.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/auth.js"></script>
+  <script src="js/teacher.js"></script>
+  <script src="js/student.js"></script>
+  <script src="js/app.js"></script>
+
+  <!-- Auth Tab Switching Helpers -->
+  <script>
+    function switchAuthTab(tab) {
+      const signInForm = document.getElementById('form-signin');
+      const signUpForm = document.getElementById('form-signup');
+      const signInBtn = document.getElementById('tab-btn-signin');
+      const signUpBtn = document.getElementById('tab-btn-signup');
+
+      if (tab === 'signin') {
+        signInForm.style.display = 'block';
+        signUpForm.style.display = 'none';
+        signInBtn.style.background = 'var(--accent-primary)';
+        signInBtn.style.color = '#fff';
+        signUpBtn.style.background = 'transparent';
+        signUpBtn.style.color = 'var(--text-secondary)';
+      } else {
+        signInForm.style.display = 'none';
+        signUpForm.style.display = 'block';
+        signUpBtn.style.background = 'var(--accent-primary)';
+        signUpBtn.style.color = '#fff';
+        signInBtn.style.background = 'transparent';
+        signInBtn.style.color = 'var(--text-secondary)';
+      }
+    }
+
+    function toggleStudentIdField(role) {
+      const field = document.getElementById('signup-student-id-group');
+      if (field) {
+        field.style.display = role === 'student' ? 'block' : 'none';
+      }
+    }
+
+    function handleFormLogin(e) {
+      e.preventDefault();
+      const email = document.getElementById('signin-email').value;
+      const pass = document.getElementById('signin-password').value;
+      const res = window.authManager.login(email, pass);
+      if (res.success) {
+        window.app.showToast(`Welcome back, ${res.user.name}!`, 'success');
+      } else {
+        window.app.showToast(res.message, 'error');
+      }
+    }
+
+    function handleFormRegister(e) {
+      e.preventDefault();
+      const name = document.getElementById('signup-name').value;
+      const email = document.getElementById('signup-email').value;
+      const pass = document.getElementById('signup-password').value;
+      const role = document.getElementById('signup-role').value;
+      const studentId = document.getElementById('signup-student-id') ? document.getElementById('signup-student-id').value : '';
+
+      const res = window.authManager.register({ name, email, password: pass, role, studentId });
+      if (res.success) {
+        window.app.showToast(`Account created! Welcome, ${res.user.name}!`, 'success');
+      } else {
+        window.app.showToast(res.message, 'error');
+      }
+    }
+  </script>
+</body>
+</html>
