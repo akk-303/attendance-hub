@@ -62,13 +62,13 @@ class CloudSyncManager {
   normalizeConfig(raw) {
     if (!raw || typeof raw !== 'object') return null;
     const cfg = {
-      apiKey: raw.apiKey || '',
-      authDomain: raw.authDomain || '',
-      databaseURL: (raw.databaseURL || '').trim().replace(/\/+$/, ''),
-      projectId: raw.projectId || '',
-      storageBucket: raw.storageBucket || '',
-      messagingSenderId: raw.messagingSenderId || '',
-      appId: raw.appId || ''
+      apiKey: raw.apiKey || raw.k || '',
+      authDomain: raw.authDomain || raw.a || '',
+      databaseURL: String(raw.databaseURL || raw.u || '').trim().replace(/\/+$/, ''),
+      projectId: raw.projectId || raw.p || '',
+      storageBucket: raw.storageBucket || raw.s || '',
+      messagingSenderId: raw.messagingSenderId || raw.m || '',
+      appId: raw.appId || raw.i || ''
     };
     if (!cfg.databaseURL || !/^https?:\/\//i.test(cfg.databaseURL)) return null;
     return cfg;
@@ -78,6 +78,26 @@ class CloudSyncManager {
     const normalized = this.normalizeConfig(cfg);
     if (!normalized) return '';
     const json = JSON.stringify(normalized);
+    if (typeof btoa === 'function' && typeof TextEncoder !== 'undefined') {
+      try {
+        const bytes = new TextEncoder().encode(json);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      } catch (e) {}
+    }
+    return encodeURIComponent(json);
+  }
+
+  encodeCompactConfigForUrl(cfg) {
+    const normalized = this.normalizeConfig(cfg);
+    if (!normalized) return '';
+    // Ultra-compact payload for QR codes: only databaseURL (and projectId if short)
+    const compact = { u: normalized.databaseURL };
+    if (normalized.projectId && normalized.projectId.length <= 24) {
+      compact.p = normalized.projectId;
+    }
+    const json = JSON.stringify(compact);
     if (typeof btoa === 'function' && typeof TextEncoder !== 'undefined') {
       try {
         const bytes = new TextEncoder().encode(json);
@@ -147,6 +167,14 @@ class CloudSyncManager {
   }
 
   getConfig() {
+    // URL-embedded Firebase config (e.g. from scanned teacher QR / sync link) takes precedence
+    const fromUrl = this.getUrlConfig();
+    if (fromUrl) {
+      try {
+        localStorage.setItem(CLOUD_CONFIG_STORAGE_KEY, JSON.stringify(fromUrl));
+      } catch (e) {}
+      return fromUrl;
+    }
     try {
       const stored = localStorage.getItem(CLOUD_CONFIG_STORAGE_KEY);
       if (stored) {
@@ -156,14 +184,27 @@ class CloudSyncManager {
     } catch (e) {}
     const embedded = this.normalizeConfig(window.FIREBASE_CONFIG);
     if (embedded) return embedded;
-    const fromUrl = this.getUrlConfig();
-    if (fromUrl) {
-      try {
-        localStorage.setItem(CLOUD_CONFIG_STORAGE_KEY, JSON.stringify(fromUrl));
-      } catch (e) {}
-      return fromUrl;
-    }
+    if (this.config) return this.config;
     return null;
+  }
+
+  async connectFromToken(token) {
+    const cfg = this.decodeConfigFromUrl(token);
+    if (!cfg) return false;
+    try {
+      localStorage.setItem(CLOUD_CONFIG_STORAGE_KEY, JSON.stringify(cfg));
+    } catch (e) {}
+    return this.connect(cfg);
+  }
+
+  async ensureConnected() {
+    if (this.isConnected()) return true;
+    const cfg = this.getConfig();
+    if (!cfg) return false;
+    if (this._connectPromise) {
+      return this._connectPromise.catch(() => false);
+    }
+    return this.connect(cfg).catch(() => false);
   }
 
   isConfigured() {
@@ -254,7 +295,14 @@ class CloudSyncManager {
         }
 
         const appName = 'attendancehub-sync-' + Date.now().toString(36);
-        const app = appMod.initializeApp(cfg, appName);
+        const appCfg = { databaseURL: cfg.databaseURL };
+        if (cfg.apiKey) appCfg.apiKey = cfg.apiKey;
+        if (cfg.authDomain) appCfg.authDomain = cfg.authDomain;
+        if (cfg.projectId) appCfg.projectId = cfg.projectId;
+        if (cfg.storageBucket) appCfg.storageBucket = cfg.storageBucket;
+        if (cfg.messagingSenderId) appCfg.messagingSenderId = cfg.messagingSenderId;
+        if (cfg.appId) appCfg.appId = cfg.appId;
+        const app = appMod.initializeApp(appCfg, appName);
         const database = dbMod.getDatabase(app);
 
         // Verify read & write connectivity using configured rules
