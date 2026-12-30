@@ -211,14 +211,60 @@ class AttendanceStore {
     return courses[idx];
   }
 
-  mergeCloudCourses(cloudList) {
-    if (!Array.isArray(cloudList) || cloudList.length === 0) return false;
+  getCourseDeleteSummary(courseId) {
+    const course = this.getCourseById(courseId);
+    if (!course) return null;
+    const sessions = this.getSessions().filter(s => s.courseId === courseId);
+    const records = this.getAttendance().filter(r => r.courseId === courseId);
+    const hasActiveSession = sessions.some(s => s.isActive && new Date(s.expiresAt).getTime() > Date.now());
+    return {
+      course,
+      sessionsCount: sessions.length,
+      recordsCount: records.length,
+      hasActiveSession
+    };
+  }
+
+  deleteCourse(courseId) {
+    if (!courseId) return null;
+    const courses = this.getCourses();
+    const course = courses.find(c => c.id === courseId);
+    if (!course) return null;
+
+    const remainingCourses = courses.filter(c => c.id !== courseId);
+    const allSessions = this.getSessions();
+    const removedSessions = allSessions.filter(s => s.courseId === courseId);
+    const remainingSessions = allSessions.filter(s => s.courseId !== courseId);
+    const allRecords = this.getAttendance();
+    const removedRecords = allRecords.filter(r => r.courseId === courseId);
+    const remainingRecords = allRecords.filter(r => r.courseId !== courseId);
+
+    localStorage.setItem(STORAGE_KEYS.COURSES, JSON.stringify(remainingCourses));
+    localStorage.setItem(STORAGE_KEYS.SESSIONS, JSON.stringify(remainingSessions));
+    localStorage.setItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify(remainingRecords));
+    this.broadcastChange();
+
+    return {
+      course,
+      deletedSessionIds: removedSessions.map(s => s.id),
+      deletedSessionsCount: removedSessions.length,
+      deletedRecordsCount: removedRecords.length,
+      remainingCoursesCount: remainingCourses.length
+    };
+  }
+
+  mergeCloudCourses(cloudList, options = {}) {
+    if (!Array.isArray(cloudList)) return false;
+    const prune = !!options.prune;
+    if (cloudList.length === 0 && !prune) return false;
     const courses = this.getCourses();
     const byId = new Map(courses.map(c => [c.id, c]));
+    const incomingIds = new Set();
     let changed = false;
 
     for (const raw of cloudList) {
       if (!raw || !raw.id) continue;
+      incomingIds.add(raw.id);
       const { updatedAt, ...clean } = raw;
       const existing = byId.get(clean.id);
       if (!existing) {
@@ -233,6 +279,21 @@ class AttendanceStore {
           byId.set(clean.id, merged);
           changed = true;
         }
+      }
+    }
+
+    // Prune courses deleted from the cloud on other devices (cascades sessions & records)
+    if (prune && incomingIds.size > 0) {
+      const prunedIds = courses.filter(c => !incomingIds.has(c.id)).map(c => c.id);
+      if (prunedIds.length > 0) {
+        const remainingCourses = courses.filter(c => incomingIds.has(c.id));
+        const remainingSessions = this.getSessions().filter(s => !prunedIds.includes(s.courseId));
+        const remainingRecords = this.getAttendance().filter(r => !prunedIds.includes(r.courseId));
+        localStorage.setItem(STORAGE_KEYS.COURSES, JSON.stringify(remainingCourses));
+        localStorage.setItem(STORAGE_KEYS.SESSIONS, JSON.stringify(remainingSessions));
+        localStorage.setItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify(remainingRecords));
+        this.broadcastChange();
+        return true;
       }
     }
 
