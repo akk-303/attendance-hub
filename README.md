@@ -55,6 +55,13 @@ A gorgeous, fast, and intuitive student attendance web application built with **
 ```
 - **QR URL Auto-Check-In:** Scanning the projector QR with a phone camera opens the app with `?course=...&code=...` prefilled and opens Fast Guest Check-in automatically if not signed in.
 
+### 🚀 Phase 3 Enhanced Features
+- **PDF Reports:** One-click **PDF Report** button for teachers (full course summary, standings, and attendance log) and **Download My PDF** for students. Powered by jsPDF + jspdf-autotable with a printable HTML fallback.
+- **Interactive Analytics:** Crisp SVG status-distribution donut chart, session-by-session attendance trend chart, student ranking chart with 75% threshold line, and per-course student progress cards.
+- **Notifications & Low-Attendance Alerts (<75%):** Notification Center bell with unread badge, optional browser push notifications, EmailJS integration for low-attendance email alerts, and teacher **Send Alerts** batch action.
+- **Classroom Map & Geofencing:** Leaflet + OpenStreetMap interactive campus map showing classroom pin, geofence radius circle, live check-in GPS pins, teacher **Use My GPS** setup, and student **Check My Location** range finder (with an offline SVG campus radar fallback).
+- **AI Help Chatbot:** Floating role-aware assistant with live app data queries ("Check my attendance", "Active session"), guided troubleshooting, and optional Google Gemini API key support via the gear icon.
+
 ---
 
 ## 🚀 How to Run
@@ -98,5 +105,10 @@ Attendance_app/
     ├── qr-helper.js        # ISO/IEC QR code generator & camera scanner
     ├── firebase-config.js  # Firebase Web App config (for automatic Cloud Sync)
     ├── firebase-sync.js    # Real-time Firebase Realtime Database sync engine
+    ├── pdf-reports.js      # jsPDF course & student PDF report generator
+    ├── analytics.js        # Zero-dependency SVG analytics charts
+    ├── notifications.js    # Notification center, browser alerts & EmailJS
+    ├── map-controller.js   # Leaflet classroom map & geofence distance finder
+    ├── ai-chatbot.js       # Role-aware AI Help Assistant (+ optional Gemini)
     └── confetti.js         # Canvas celebration particle animation
 ```
