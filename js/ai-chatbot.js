@@ -327,9 +327,16 @@ class AIChatbotController {
       };
     }
 
+    if (/\bverif(y|ication)\b.*\b(email|account|code)\b|\b(email|account)\b.*\bverif/.test(q)) {
+      return {
+        text: "**Email Verification After Sign-Up:**\n1. Create an account on the **Create Account** tab.\n2. A 6-digit verification code is generated (valid for 15 minutes).\n3. If **EmailJS** is configured in Notifications, the code is emailed automatically; otherwise it is shown in the verification modal for local/demo mode with **Auto-fill** and **Copy** buttons.\n4. Enter the code and click **Verify Email & Continue** — you are signed in automatically.\n5. Unverified accounts cannot sign in until verified. Use **Resend Code** after the 30-second cooldown if needed.",
+        suggestions: ['Demo credentials', 'Connect Firebase', 'How do I scan QR?']
+      };
+    }
+
     if (/\bdemo\b|\blogin\b|\bcredential|\baccount|\bpassword\b/.test(q)) {
       return {
-        text: "**Demo Credentials:**\n- **Teacher:** `teacher@univ.edu` / `demo123` (Dr. Sarah Jenkins)\n- **Student:** `alex@student.edu` / `demo123` (Alex Rivera — `STU-2024-042`)\n\nYou can also click **Demo Teacher** or **Demo Student** on the login screen, create a new account, or use **Guest Check-in** without an account."
+        text: "**Demo Credentials:**\n- **Teacher:** `teacher@univ.edu` / `demo123` (Dr. Sarah Jenkins)\n- **Student:** `alex@student.edu` / `demo123` (Alex Rivera — `STU-2024-042`)\n\nYou can also click **Demo Teacher** or **Demo Student** on the login screen, create a new account (with email verification), or use **Guest Check-in** without an account."
       };
     }
 
