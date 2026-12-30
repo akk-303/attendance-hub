@@ -261,10 +261,11 @@ class StudentController {
     const modal = document.getElementById('scanner-modal');
     if (!modal) return;
     modal.classList.add('active');
+    this.currentScanTarget = targetType;
 
     if (!this.scanner) {
       this.scanner = new window.QRScannerController('scanner-video-feed', (qrText) => {
-        this.handleQrScanResult(qrText, targetType);
+        this.handleQrScanResult(qrText, this.currentScanTarget || 'student');
       });
     }
 
