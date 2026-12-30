@@ -13,6 +13,8 @@ class App {
     this.applyTheme(this.currentTheme);
     this.setupEventListeners();
     this.syncAuthState();
+    this.updateCloudSyncUI();
+    this.initCloudSync();
 
     // Listen for storage changes across other tabs
     window.addEventListener('storage', (e) => {
@@ -20,6 +22,168 @@ class App {
         window.attendanceStore.broadcastChange();
       }
     });
+  }
+
+  initCloudSync() {
+    if (window.cloudSync && typeof window.cloudSync.init === 'function') {
+      window.cloudSync.init().catch((err) => {
+        console.warn('Cloud sync auto-init failed:', err);
+      });
+    }
+  }
+
+  updateCloudSyncUI() {
+    const btn = document.getElementById('cloud-sync-btn');
+    const dot = document.getElementById('cloud-sync-dot');
+    const label = document.getElementById('cloud-sync-label');
+    if (!btn || !dot || !label || !window.cloudSync) return;
+
+    const st = window.cloudSync.getStatus();
+    dot.className = 'sync-dot';
+    if (st.status === 'connected') {
+      dot.classList.add('live');
+      label.textContent = 'Cloud Sync Live';
+      btn.title = `Connected: ${st.databaseURL || ''}`;
+    } else if (st.status === 'connecting') {
+      dot.classList.add('connecting');
+      label.textContent = 'Connecting...';
+      btn.title = 'Connecting to Firebase...';
+    } else if (st.status === 'error') {
+      dot.classList.add('error');
+      label.textContent = 'Sync Error';
+      btn.title = st.message || 'Cloud Sync error';
+    } else {
+      label.textContent = 'Cloud Sync';
+      btn.title = st.configured ? 'Cloud Sync (disconnected)' : 'Click to configure Firebase Cloud Sync';
+    }
+  }
+
+  openFirebaseConfigModal() {
+    const modal = document.getElementById('firebase-config-modal');
+    const textarea = document.getElementById('firebase-config-input');
+    const statusEl = document.getElementById('fb-modal-status');
+
+    if (textarea && window.cloudSync) {
+      const cfg = window.cloudSync.getConfig();
+      if (cfg) {
+        textarea.value = JSON.stringify(cfg, null, 2);
+      } else if (!textarea.value.trim()) {
+        textarea.value = '{\n  "apiKey": "",\n  "authDomain": "",\n  "databaseURL": "",\n  "projectId": ""\n}';
+      }
+    }
+
+    if (statusEl && window.cloudSync) {
+      const st = window.cloudSync.getStatus();
+      if (st.status === 'connected') {
+        statusEl.innerHTML = `<span class="badge badge-present">● Connected</span> ${st.message}`;
+      } else if (st.status === 'error') {
+        statusEl.innerHTML = `<span class="badge badge-absent">Error</span> ${st.message}`;
+      } else {
+        statusEl.innerHTML = `<span class="badge badge-late">Local Mode</span> Configure Firebase to enable cross-device live roster.`;
+      }
+    }
+
+    this.openModal('firebase-config-modal');
+  }
+
+  parseFirebaseConfigText(text) {
+    const raw = (text || '').trim();
+    if (!raw) return null;
+
+    // Attempt direct JSON parse
+    try {
+      return JSON.parse(raw);
+    } catch (e) {}
+
+    // Try extracting from pasted JS object (const firebaseConfig = { ... };)
+    const start = raw.indexOf('{');
+    const end = raw.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      const objText = raw.slice(start, end + 1);
+      try {
+        return JSON.parse(objText);
+      } catch (e) {}
+      // Regex extraction fallback for JS object literals with single quotes / unquoted keys
+      const cfg = {};
+      const keys = ['apiKey', 'authDomain', 'databaseURL', 'projectId', 'storageBucket', 'messagingSenderId', 'appId'];
+      for (const k of keys) {
+        const m = objText.match(new RegExp(`${k}\\s*[:=]\\s*["']([^"']+)["']`));
+        if (m) cfg[k] = m[1];
+      }
+      if (cfg.databaseURL) return cfg;
+    }
+    return null;
+  }
+
+  async handleSaveFirebaseConfig() {
+    const textarea = document.getElementById('firebase-config-input');
+    const btn = document.getElementById('fb-save-btn');
+    if (!textarea || !window.cloudSync) return;
+
+    const cfg = this.parseFirebaseConfigText(textarea.value);
+    if (!cfg || !cfg.databaseURL) {
+      this.showToast('Invalid Firebase config: databaseURL is required.', 'error');
+      return;
+    }
+
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Connecting...';
+    }
+    try {
+      await window.cloudSync.saveConfig(cfg);
+      this.updateCloudSyncUI();
+      this.showToast('Firebase Cloud Sync connected! Live roster updates are active.', 'success');
+      this.closeModal('firebase-config-modal');
+      if (window.authManager && window.authManager.isTeacher()) {
+        window.teacherController.render();
+      } else if (window.authManager && window.authManager.isStudent()) {
+        window.studentController.render();
+      }
+    } catch (err) {
+      this.showToast(`Cloud Sync failed: ${err.message || 'Check config & rules'}`, 'error');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Connect & Save';
+      }
+    }
+  }
+
+  async handleDisconnectFirebase() {
+    if (!window.cloudSync) return;
+    await window.cloudSync.clearConfig();
+    this.updateCloudSyncUI();
+    this.showToast('Switched to Local Mode.', 'info');
+    this.closeModal('firebase-config-modal');
+    if (window.authManager && window.authManager.isTeacher()) {
+      window.teacherController.render();
+    } else if (window.authManager && window.authManager.isStudent()) {
+      window.studentController.render();
+    }
+  }
+
+  async handlePushLocalToCloud() {
+    if (!window.cloudSync || !window.cloudSync.isConnected()) {
+      this.showToast('Connect to Firebase first.', 'error');
+      return;
+    }
+    try {
+      await window.cloudSync.pushLocalDataToCloud();
+      this.showToast('Local courses, sessions, and attendance pushed to Firebase.', 'success');
+    } catch (err) {
+      this.showToast(`Push failed: ${err.message}`, 'error');
+    }
+  }
+
+  async copyFirebaseRules() {
+    const snippet = window.FIREBASE_RULES_SNIPPET || '';
+    try {
+      await navigator.clipboard.writeText(snippet);
+      this.showToast('Realtime Database rules copied to clipboard.', 'success');
+    } catch (e) {
+      this.showToast('Copy failed — select and copy the rules manually.', 'info');
+    }
   }
 
   setupEventListeners() {
@@ -34,6 +198,14 @@ class App {
     // Auth state changed listener
     window.addEventListener('auth-state-changed', () => {
       this.syncAuthState();
+      if (window.cloudSync && window.cloudSync.isConnected()) {
+        window.cloudSync.refreshTeacherSubscriptions();
+      }
+    });
+
+    // Cloud sync status listener
+    window.addEventListener('cloud-sync-status-changed', () => {
+      this.updateCloudSyncUI();
     });
 
     // Close modals on backdrop click
