@@ -80,7 +80,9 @@ class TeacherController {
 
   init() {
     const courses = window.attendanceStore.getCourses();
-    if (courses.length > 0 && !this.selectedCourseId) {
+    if (courses.length === 0) {
+      this.selectedCourseId = null;
+    } else if (!this.selectedCourseId || !courses.some(c => c.id === this.selectedCourseId)) {
       this.selectedCourseId = courses[0].id;
     }
     this.render();
@@ -136,17 +138,32 @@ class TeacherController {
     const courses = window.attendanceStore.getCourses();
     selector.innerHTML = '';
 
-    courses.forEach(c => {
-      const opt = document.createElement('option');
-      opt.value = c.id;
-      opt.textContent = `${c.code}: ${c.title}`;
-      if (c.id === this.selectedCourseId) opt.selected = true;
-      selector.appendChild(opt);
-    });
+    if (courses.length === 0) {
+      this.selectedCourseId = null;
+      selector.disabled = true;
+      selector.innerHTML = '<option value="">No courses yet — create one</option>';
+    } else {
+      selector.disabled = false;
+      if (!this.selectedCourseId || !courses.some(c => c.id === this.selectedCourseId)) {
+        this.selectedCourseId = courses[0].id;
+      }
+      courses.forEach(c => {
+        const opt = document.createElement('option');
+        opt.value = c.id;
+        opt.textContent = `${c.code}: ${c.title}`;
+        if (c.id === this.selectedCourseId) opt.selected = true;
+        selector.appendChild(opt);
+      });
+    }
 
     selector.onchange = (e) => {
-      this.setSelectedCourse(e.target.value);
+      if (e.target.value) this.setSelectedCourse(e.target.value);
     };
+
+    const deleteBtn = document.getElementById('delete-course-btn');
+    if (deleteBtn) {
+      deleteBtn.disabled = !this.selectedCourseId;
+    }
   }
 
   renderActiveSessionCard() {
@@ -155,6 +172,21 @@ class TeacherController {
 
     const activeSession = window.attendanceStore.getActiveSession(this.selectedCourseId);
     const course = window.attendanceStore.getCourseById(this.selectedCourseId);
+
+    if (!course) {
+      container.innerHTML = `
+        <div class="glass-panel" style="padding: 1.75rem; text-align: center;">
+          <div style="max-width: 460px; margin: 0 auto;">
+            <h3 style="font-size: 1.25rem; font-weight: 700; margin-bottom: 0.5rem;">No Courses Available</h3>
+            <p style="color: var(--text-secondary); font-size: 0.9rem; margin-bottom: 1.25rem;">
+              Create a course to start launching attendance sessions.
+            </p>
+            <button class="btn btn-primary" onclick="window.app.openModal('add-course-modal')">Create New Course</button>
+          </div>
+        </div>
+      `;
+      return;
+    }
 
     if (!activeSession) {
       // Show "Start Attendance Session" Launcher
@@ -429,7 +461,17 @@ class TeacherController {
 
   renderAnalyticsTable() {
     const tbody = document.getElementById('teacher-analytics-tbody');
-    if (!tbody || !this.selectedCourseId) return;
+    if (!tbody) return;
+    if (!this.selectedCourseId) {
+      tbody.innerHTML = `
+        <tr>
+          <td colspan="5" style="text-align: center; padding: 2rem; color: var(--text-muted);">
+            Create or select a course to view attendance analytics.
+          </td>
+        </tr>
+      `;
+      return;
+    }
 
     const analytics = window.attendanceStore.getCourseAnalytics(this.selectedCourseId);
     if (!analytics || analytics.students.length === 0) {
@@ -482,6 +524,72 @@ class TeacherController {
   async handleSendLowAttendanceAlerts() {
     if (!window.notificationManager) return;
     await window.notificationManager.sendLowAttendanceAlerts(this.selectedCourseId);
+  }
+
+  handleOpenDeleteCourseModal() {
+    const courseId = this.selectedCourseId;
+    if (!courseId) {
+      window.app.showToast('Select a course to delete.', 'info');
+      return;
+    }
+    const summary = window.attendanceStore.getCourseDeleteSummary(courseId);
+    if (!summary) return;
+
+    const nameEl = document.getElementById('delete-course-name');
+    const impactEl = document.getElementById('delete-course-impact');
+    if (nameEl) nameEl.textContent = `${summary.course.code}: ${summary.course.title}`;
+    if (impactEl) {
+      impactEl.innerHTML = `
+        <div style="display:flex; flex-direction:column; gap:0.4rem; font-size:0.88rem;">
+          <div><strong>Sessions to remove:</strong> ${summary.sessionsCount}</div>
+          <div><strong>Attendance records to remove:</strong> ${summary.recordsCount}</div>
+          ${summary.hasActiveSession ? '<div style="color:var(--accent-rose); font-weight:700;">⚠️ This course has a live session right now. Deleting it will end the session immediately.</div>' : ''}
+          <div style="color:var(--text-muted); font-size:0.82rem; margin-top:0.35rem;">This action cannot be undone.</div>
+        </div>
+      `;
+    }
+    window.app.openModal('delete-course-modal');
+  }
+
+  handleDeleteCourseClick() {
+    this.handleOpenDeleteCourseModal();
+  }
+
+  async handleConfirmDeleteCourse() {
+    const courseId = this.selectedCourseId;
+    if (!courseId) {
+      window.app.closeModal('delete-course-modal');
+      return;
+    }
+
+    const result = window.attendanceStore.deleteCourse(courseId);
+    if (!result) {
+      window.app.showToast('Course not found.', 'error');
+      window.app.closeModal('delete-course-modal');
+      return;
+    }
+
+    if (window.cloudSync && window.cloudSync.isConnected()) {
+      try {
+        await window.cloudSync.deleteCourse(courseId, result.deletedSessionIds);
+      } catch (err) {
+        console.warn('Cloud course delete failed:', err);
+      }
+    }
+
+    if (this.timerInterval) clearInterval(this.timerInterval);
+    if (this.projectorSessionId && result.deletedSessionIds.includes(this.projectorSessionId)) {
+      this.closeProjectorOverlay();
+    }
+
+    const remaining = window.attendanceStore.getCourses();
+    this.selectedCourseId = remaining.length > 0 ? remaining[0].id : null;
+    window.app.closeModal('delete-course-modal');
+    window.app.showToast(
+      `Deleted ${result.course.code} (${result.deletedSessionsCount} session(s), ${result.deletedRecordsCount} record(s) removed).`,
+      'success'
+    );
+    this.render();
   }
 
   handleCreateCourse(e) {
