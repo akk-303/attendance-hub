@@ -306,7 +306,10 @@ class TeacherController {
     const session = window.attendanceStore.startSession(this.selectedCourseId, duration);
     if (session) {
       if (window.cloudSync && window.cloudSync.isConnected()) {
-        window.cloudSync.publishSession(session).catch(() => {});
+        window.cloudSync.publishSession(session).catch((err) => {
+          console.warn('Failed to publish session to Firebase:', err);
+          if (window.app) window.app.showToast('Session started locally, but Cloud Sync publish failed. Check Firebase rules.', 'info');
+        });
       }
       window.app.showToast(`Attendance Session started! Code: ${session.code}`, 'success');
       this.render();
@@ -338,10 +341,12 @@ class TeacherController {
     document.getElementById('projector-course-title').textContent = `${course ? course.code : ''}: ${course ? course.title : ''}`;
     document.getElementById('projector-pin-code').textContent = session.code;
 
-    // Render Canvas QR Code
+    // Render Canvas QR Code (includes signed session token so scanning works across devices even in Local Mode)
     const qrCanvas = document.getElementById('projector-qr-canvas');
     if (qrCanvas && window.QRCodeGenerator) {
-      const checkinUrl = `${window.location.origin}${window.location.pathname}?course=${session.courseId}&code=${session.code}`;
+      const checkinUrl = window.attendanceStore.buildCheckinUrl
+        ? window.attendanceStore.buildCheckinUrl(session)
+        : `${window.location.origin}${window.location.pathname}?course=${session.courseId}&code=${session.code}`;
       window.QRCodeGenerator.renderToCanvas(qrCanvas, checkinUrl, {
         width: 260,
         pixelSize: 8,
