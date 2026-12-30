@@ -372,7 +372,7 @@ class CloudSyncManager {
   }
 
   // --- Student Check-in with Authoritative Cloud Validation ---
-  async submitAttendanceRemote({ studentId, studentName, passcode, courseId }) {
+  async submitAttendanceRemote({ studentId, studentName, passcode, courseId, latitude, longitude }) {
     if (!this.isConnected()) return null;
 
     const trimmedId = String(studentId || '').trim().toUpperCase();
@@ -431,6 +431,10 @@ class CloudSyncManager {
       status: status,
       updatedAt: now
     };
+    if (typeof latitude === 'number' && typeof longitude === 'number') {
+      record.latitude = latitude;
+      record.longitude = longitude;
+    }
 
     await this.sdk.set(recRef, record);
 
