@@ -215,6 +215,16 @@
         </div>
       </div>
 
+      <!-- Local Mode Notice -->
+      <div id="teacher-local-mode-banner" class="glass-panel" style="display: none; padding: 0.9rem 1.2rem; margin-bottom: 1.4rem; border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.1);">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;">
+          <div style="font-size: 0.88rem; color: var(--text-primary);">
+            <strong>Local Mode:</strong> Student attendance submitted from other phones/devices will <strong>not</strong> appear in your dashboard until Firebase Cloud Sync is connected.
+          </div>
+          <button class="btn btn-primary btn-sm" onclick="window.app.openFirebaseConfigModal()">Connect Cloud Sync</button>
+        </div>
+      </div>
+
       <!-- Quick Metrics Grid -->
       <section class="grid-stats">
         <div class="glass-panel stat-card">
@@ -588,6 +598,10 @@
         <div style="display: flex; justify-content: space-between; align-items: center; pt: 0.5rem; border-top: 1px dashed var(--glass-border); margin-top: 0.5rem; padding-top: 0.5rem;">
           <span style="font-size: 0.8rem; color: var(--text-muted); font-weight: 600;">Recorded Status</span>
           <span id="success-modal-status" class="badge badge-present">Present</span>
+        </div>
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 0.45rem;">
+          <span style="font-size: 0.8rem; color: var(--text-muted); font-weight: 600;">Cloud Sync</span>
+          <span id="success-modal-sync" class="badge badge-late">Local Mode</span>
         </div>
       </div>
 
