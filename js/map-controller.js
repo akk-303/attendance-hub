@@ -1,11 +1,18 @@
 /**
  * Interactive Classroom Map & Geofencing Controller - AttendanceHub
- * Uses Leaflet + OpenStreetMap when loaded via CDN, with a built-in interactive SVG
- * campus radar fallback when offline/CDN blocked.
- * Supports:
- * - Teacher view: classroom location pin, geofence radius circle, student check-in pins (with GPS), update classroom GPS
- * - Student view: classroom location map, "Check My Location" browser GPS distance & geofence status
+ * Uses Leaflet + OpenStreetMap when available, with an offline SVG radar fallback.
+ * Keeps the Leaflet map instance alive across re-renders (no destroy/recreate flicker)
+ * and auto-upgrades from the fallback radar as soon as Leaflet finishes loading.
  */
+
+const LEAFLET_CSS_URLS = [
+  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
+  'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css'
+];
+const LEAFLET_JS_URLS = [
+  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
+  'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js'
+];
 
 class MapController {
   constructor() {
@@ -14,6 +21,10 @@ class MapController {
     this.studentMap = null;
     this.studentLayerGroup = null;
     this.lastStudentPosition = null;
+    this.currentTeacherCourseId = null;
+    this.currentStudentCourseId = null;
+    this._leafletCallbacks = [];
+    this._leafletLoading = false;
   }
 
   haversineMeters(lat1, lon1, lat2, lon2) {
@@ -35,21 +46,67 @@ class MapController {
     return { lat, lng, radius, isDefault: !(course && typeof course.latitude === 'number') };
   }
 
+  ensureLeaflet() {
+    return typeof window !== 'undefined' && !!window.L;
+  }
+
+  loadLeafletIfNeeded(onReady) {
+    if (this.ensureLeaflet()) {
+      if (typeof onReady === 'function') onReady();
+      return true;
+    }
+    if (typeof document === 'undefined') return false;
+    if (typeof onReady === 'function') this._leafletCallbacks.push(onReady);
+
+    // Ensure CSS link exists
+    if (!document.querySelector('link[href*="leaflet"]')) {
+      const link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = LEAFLET_CSS_URLS[0];
+      link.onerror = () => { link.href = LEAFLET_CSS_URLS[1]; };
+      document.head.appendChild(link);
+    }
+
+    if (this._leafletLoading) return false;
+    this._leafletLoading = true;
+
+    const tryLoad = (index) => {
+      if (index >= LEAFLET_JS_URLS.length) {
+        this._leafletLoading = false;
+        this._leafletCallbacks = [];
+        return;
+      }
+      const script = document.createElement('script');
+      script.src = LEAFLET_JS_URLS[index];
+      script.async = true;
+      script.onload = () => {
+        this._leafletLoading = false;
+        const cbs = this._leafletCallbacks.slice();
+        this._leafletCallbacks = [];
+        cbs.forEach((cb) => {
+          try { cb(); } catch (e) { console.warn('Leaflet ready callback error:', e); }
+        });
+      };
+      script.onerror = () => tryLoad(index + 1);
+      document.head.appendChild(script);
+    };
+    tryLoad(0);
+    return false;
+  }
+
   renderFallbackRadar(container, { centerLat, centerLng, radiusM, points = [], studentPos = null }) {
-    // Map relative offsets around center into a clean SVG radar
+    if (!container) return;
     const size = 300;
     const cx = size / 2;
     const cy = size / 2;
-    const degScale = 900; // pixels per ~0.001 deg (~110m) -> adaptive
-    const maxRadiusPx = 115;
-    const radiusPx = Math.max(18, Math.min(maxRadiusPx, (radiusM / 110) * 140));
+    const clampRadius = 115;
+    const radiusPx = Math.max(18, Math.min(clampRadius, (radiusM / 110) * 140));
 
     const project = (lat, lng) => {
       const dLat = lat - centerLat;
       const dLng = (lng - centerLng) * Math.cos((centerLat * Math.PI) / 180);
       let x = cx + dLng * 110000 * 3;
       let y = cy - dLat * 110000 * 3;
-      // Clamp inside svg
       x = Math.max(16, Math.min(size - 16, x));
       y = Math.max(16, Math.min(size - 16, y));
       return { x, y };
@@ -85,15 +142,71 @@ class MapController {
           ${studentDot}
         </svg>
         <div style="font-size:0.75rem; color:var(--text-muted); text-align:center;">
-          Interactive map tiles offline — showing campus radar fallback<br>
+          Loading interactive map… showing campus radar preview<br>
           Classroom: ${centerLat.toFixed(5)}, ${centerLng.toFixed(5)}
         </div>
       </div>
     `;
   }
 
-  ensureLeaflet() {
-    return typeof window !== 'undefined' && !!window.L;
+  destroyTeacherMap() {
+    if (this.teacherMap) {
+      try { this.teacherMap.remove(); } catch (e) {}
+      this.teacherMap = null;
+      this.teacherLayerGroup = null;
+    }
+  }
+
+  destroyStudentMap() {
+    if (this.studentMap) {
+      try { this.studentMap.remove(); } catch (e) {}
+      this.studentMap = null;
+      this.studentLayerGroup = null;
+    }
+  }
+
+  createLeafletMap(canvasEl, centerLat, centerLng) {
+    const map = window.L.map(canvasEl, {
+      zoomControl: true,
+      scrollWheelZoom: false,
+      attributionControl: true
+    }).setView([centerLat, centerLng], 17);
+    window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      subdomains: 'abc',
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+    const layerGroup = window.L.layerGroup().addTo(map);
+    return { map, layerGroup };
+  }
+
+  ensureTeacherSkeleton(container, course, coords) {
+    let wrapper = container.querySelector('#teacher-map-wrapper');
+    if (!wrapper) {
+      container.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.75rem; flex-wrap:wrap; margin-bottom:0.85rem;">
+          <div>
+            <h3 style="font-size:1.08rem; font-weight:700;">Classroom Map &amp; Geofence</h3>
+            <p id="teacher-map-subtitle" style="font-size:0.78rem; color:var(--text-muted);"></p>
+          </div>
+          <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
+            <button id="teacher-use-gps-btn" class="btn btn-secondary btn-sm" type="button">Use My GPS</button>
+          </div>
+        </div>
+        <div id="teacher-map-wrapper" style="position:relative; width:100%;">
+          <div id="teacher-map-canvas" style="width:100%; height:280px; border-radius:14px; overflow:hidden; border:1px solid var(--glass-border); background:rgba(15,23,42,0.25);"></div>
+          <div id="teacher-map-fallback" style="display:none;"></div>
+        </div>
+        <div style="margin-top:0.6rem; display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap; font-size:0.78rem;">
+          <label style="color:var(--text-muted);">Lat: <input id="course-lat-input" class="form-input" style="width:105px; display:inline-block; padding:0.25rem 0.45rem; font-size:0.78rem;" value="${coords.lat.toFixed(5)}"></label>
+          <label style="color:var(--text-muted);">Lng: <input id="course-lng-input" class="form-input" style="width:105px; display:inline-block; padding:0.25rem 0.45rem; font-size:0.78rem;" value="${coords.lng.toFixed(5)}"></label>
+          <label style="color:var(--text-muted);">Radius(m): <input id="course-radius-input" class="form-input" style="width:72px; display:inline-block; padding:0.25rem 0.45rem; font-size:0.78rem;" type="number" min="10" max="500" value="${coords.radius}"></label>
+          <button id="teacher-save-loc-btn" class="btn btn-primary btn-sm" type="button">Save Location</button>
+        </div>
+      `;
+      wrapper = container.querySelector('#teacher-map-wrapper');
+    }
+    return wrapper;
   }
 
   renderTeacherMap(courseId) {
@@ -102,10 +215,13 @@ class MapController {
     const store = window.attendanceStore;
     const course = store.getCourseById(courseId) || store.getCourses()[0];
     if (!course) {
+      this.destroyTeacherMap();
+      this.currentTeacherCourseId = null;
       container.innerHTML = '';
       return;
     }
 
+    this.currentTeacherCourseId = course.id;
     const coords = this.getCourseCoords(course);
     const activeSession = store.getActiveSession(course.id);
     const records = activeSession
@@ -120,62 +236,69 @@ class MapController {
         label: `${r.studentName} (${r.studentId}) — ${r.status}`
       }));
 
-    const headerHtml = `
-      <div style="display:flex; justify-content:space-between; align-items:center; gap:0.75rem; flex-wrap:wrap; margin-bottom:0.85rem;">
-        <div>
-          <h3 style="font-size:1.08rem; font-weight:700;">Classroom Map &amp; Geofence</h3>
-          <p style="font-size:0.78rem; color:var(--text-muted);">${course.room || 'Classroom'} · Radius ${coords.radius}m · ${studentPoints.length} GPS point(s)</p>
-        </div>
-        <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
-          <button class="btn btn-secondary btn-sm" onclick="window.mapController.useTeacherGPSForCourse('${course.id}')">Use My GPS</button>
-        </div>
-      </div>
-    `;
+    const wrapper = this.ensureTeacherSkeleton(container, course, coords);
+    const canvasEl = document.getElementById('teacher-map-canvas');
+    const fallbackEl = document.getElementById('teacher-map-fallback');
+    const subtitleEl = document.getElementById('teacher-map-subtitle');
 
+    if (subtitleEl) {
+      subtitleEl.textContent = `${course.room || 'Classroom'} · Radius ${coords.radius}m · ${studentPoints.length} GPS point(s)`;
+    }
+
+    // Update controls and bind handlers for current course without re-creating the map container
+    const gpsBtn = document.getElementById('teacher-use-gps-btn');
+    if (gpsBtn) gpsBtn.onclick = () => this.useTeacherGPSForCourse(course.id);
+    const saveBtn = document.getElementById('teacher-save-loc-btn');
+    if (saveBtn) saveBtn.onclick = () => this.saveCourseLocation(course.id);
+    const latInput = document.getElementById('course-lat-input');
+    const lngInput = document.getElementById('course-lng-input');
+    const radInput = document.getElementById('course-radius-input');
+    if (latInput && document.activeElement !== latInput) latInput.value = coords.lat.toFixed(5);
+    if (lngInput && document.activeElement !== lngInput) lngInput.value = coords.lng.toFixed(5);
+    if (radInput && document.activeElement !== radInput) radInput.value = coords.radius;
+
+    // If Leaflet is not yet available, show fallback and auto-upgrade once loaded
     if (!this.ensureLeaflet()) {
-      const temp = document.createElement('div');
-      this.renderFallbackRadar(temp, {
-        centerLat: coords.lat,
-        centerLng: coords.lng,
-        radiusM: coords.radius,
-        points: studentPoints
+      if (canvasEl) canvasEl.style.display = 'none';
+      if (fallbackEl) {
+        fallbackEl.style.display = 'block';
+        this.renderFallbackRadar(fallbackEl, {
+          centerLat: coords.lat,
+          centerLng: coords.lng,
+          radiusM: coords.radius,
+          points: studentPoints
+        });
+      }
+      this.loadLeafletIfNeeded(() => {
+        if (this.currentTeacherCourseId) this.renderTeacherMap(this.currentTeacherCourseId);
       });
-      container.innerHTML = headerHtml + temp.innerHTML;
       return;
     }
 
-    container.innerHTML = headerHtml + `<div id="teacher-map-canvas" style="width:100%; height:280px; border-radius:14px; overflow:hidden; border:1px solid var(--glass-border);"></div>
-      <div style="margin-top:0.6rem; display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap; font-size:0.78rem;">
-        <label style="color:var(--text-muted);">Lat: <input id="course-lat-input" class="form-input" style="width:105px; display:inline-block; padding:0.25rem 0.45rem; font-size:0.78rem;" value="${coords.lat.toFixed(5)}"></label>
-        <label style="color:var(--text-muted);">Lng: <input id="course-lng-input" class="form-input" style="width:105px; display:inline-block; padding:0.25rem 0.45rem; font-size:0.78rem;" value="${coords.lng.toFixed(5)}"></label>
-        <label style="color:var(--text-muted);">Radius(m): <input id="course-radius-input" class="form-input" style="width:72px; display:inline-block; padding:0.25rem 0.45rem; font-size:0.78rem;" type="number" min="10" max="500" value="${coords.radius}"></label>
-        <button class="btn btn-primary btn-sm" onclick="window.mapController.saveCourseLocation('${course.id}')">Save Location</button>
-      </div>`;
+    if (fallbackEl) {
+      fallbackEl.style.display = 'none';
+      fallbackEl.innerHTML = '';
+    }
+    if (canvasEl) canvasEl.style.display = 'block';
+    if (!canvasEl) return;
 
-    const mapEl = document.getElementById('teacher-map-canvas');
-    if (!mapEl || !window.L) return;
-
-    if (!this.teacherMap) {
-      this.teacherMap = window.L.map(mapEl, { zoomControl: true, scrollWheelZoom: false }).setView([coords.lat, coords.lng], 17);
-      window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 19,
-        attribution: '&copy; OpenStreetMap contributors'
-      }).addTo(this.teacherMap);
-      this.teacherLayerGroup = window.L.layerGroup().addTo(this.teacherMap);
-    } else {
-      // Rebind map if container was recreated in DOM
-      if (this.teacherMap.getContainer() !== mapEl) {
-        this.teacherMap.remove();
-        this.teacherMap = null;
-        this.teacherLayerGroup = null;
-        return this.renderTeacherMap(courseId);
+    if (!this.teacherMap || this.teacherMap.getContainer() !== canvasEl) {
+      if (this.teacherMap) {
+        try { this.teacherMap.remove(); } catch (e) {}
       }
+      const created = this.createLeafletMap(canvasEl, coords.lat, coords.lng);
+      this.teacherMap = created.map;
+      this.teacherLayerGroup = created.layerGroup;
+    } else {
+      this.teacherMap.setView([coords.lat, coords.lng], 17, { animate: false });
     }
 
+    if (!this.teacherLayerGroup) {
+      this.teacherLayerGroup = window.L.layerGroup().addTo(this.teacherMap);
+    }
     this.teacherLayerGroup.clearLayers();
-    this.teacherMap.setView([coords.lat, coords.lng], 17, { animate: false });
 
-    // Classroom pin
+    // Classroom geofence circle + pin
     window.L.circle([coords.lat, coords.lng], {
       radius: coords.radius,
       color: '#10b981',
@@ -184,7 +307,13 @@ class MapController {
       weight: 2
     }).addTo(this.teacherLayerGroup).bindPopup(`<strong>${course.room || 'Classroom'}</strong><br>Geofence: ${coords.radius}m`);
 
-    window.L.marker([coords.lat, coords.lng]).addTo(this.teacherLayerGroup).bindPopup(`<strong>${course.code}</strong> Classroom`);
+    window.L.circleMarker([coords.lat, coords.lng], {
+      radius: 8,
+      color: '#ffffff',
+      weight: 2,
+      fillColor: '#10b981',
+      fillOpacity: 1
+    }).addTo(this.teacherLayerGroup).bindPopup(`<strong>${course.code}</strong> Classroom`);
 
     studentPoints.forEach(pt => {
       window.L.circleMarker([pt.lat, pt.lng], {
@@ -195,6 +324,10 @@ class MapController {
         fillOpacity: 0.95
       }).addTo(this.teacherLayerGroup).bindPopup(pt.label);
     });
+
+    setTimeout(() => {
+      if (this.teacherMap && this.teacherMap.invalidateSize) this.teacherMap.invalidateSize();
+    }, 50);
   }
 
   saveCourseLocation(courseId) {
@@ -223,6 +356,7 @@ class MapController {
       if (window.app) window.app.showToast('Geolocation not supported in this browser.', 'error');
       return;
     }
+    if (window.app) window.app.showToast('Fetching your classroom GPS location…', 'info');
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         const lat = Number(pos.coords.latitude.toFixed(6));
@@ -236,8 +370,29 @@ class MapController {
       (err) => {
         if (window.app) window.app.showToast(`Location unavailable: ${err.message}`, 'error');
       },
-      { enableHighAccuracy: true, timeout: 8000 }
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
+  }
+
+  ensureStudentSkeleton(container) {
+    let wrapper = container.querySelector('#student-map-wrapper');
+    if (!wrapper) {
+      container.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.75rem; flex-wrap:wrap; margin-bottom:0.85rem;">
+          <div>
+            <h3 style="font-size:1.08rem; font-weight:700;">Classroom Location &amp; Range</h3>
+            <p id="student-map-distance" style="font-size:0.78rem; color:var(--text-muted);"></p>
+          </div>
+          <button id="student-locate-btn" class="btn btn-secondary btn-sm" type="button">Check My Location</button>
+        </div>
+        <div id="student-map-wrapper" style="position:relative; width:100%;">
+          <div id="student-map-canvas" style="width:100%; height:260px; border-radius:14px; overflow:hidden; border:1px solid var(--glass-border); background:rgba(15,23,42,0.25);"></div>
+          <div id="student-map-fallback" style="display:none;"></div>
+        </div>
+      `;
+      wrapper = container.querySelector('#student-map-wrapper');
+    }
+    return wrapper;
   }
 
   renderStudentMap(courseId) {
@@ -246,57 +401,70 @@ class MapController {
     const store = window.attendanceStore;
     const courses = store.getCourses();
     const course = (courseId && store.getCourseById(courseId)) || courses[0];
-    if (!course) return;
-
-    const coords = this.getCourseCoords(course);
-    const pos = this.lastStudentPosition;
-    const distInfo = pos
-      ? `${Math.round(this.haversineMeters(pos.lat, pos.lng, coords.lat, coords.lng))}m from ${course.room || 'classroom'} (${this.haversineMeters(pos.lat, pos.lng, coords.lat, coords.lng) <= coords.radius ? 'Within Range' : 'Outside Range'})`
-      : 'Click "Check My Location" to verify classroom range';
-
-    const headerHtml = `
-      <div style="display:flex; justify-content:space-between; align-items:center; gap:0.75rem; flex-wrap:wrap; margin-bottom:0.85rem;">
-        <div>
-          <h3 style="font-size:1.08rem; font-weight:700;">Classroom Location &amp; Range</h3>
-          <p id="student-map-distance" style="font-size:0.78rem; color:var(--text-muted);">${distInfo}</p>
-        </div>
-        <button class="btn btn-secondary btn-sm" onclick="window.mapController.locateStudent('${course.id}')">Check My Location</button>
-      </div>
-    `;
-
-    if (!this.ensureLeaflet()) {
-      const temp = document.createElement('div');
-      this.renderFallbackRadar(temp, {
-        centerLat: coords.lat,
-        centerLng: coords.lng,
-        radiusM: coords.radius,
-        studentPos: pos
-      });
-      container.innerHTML = headerHtml + temp.innerHTML;
+    if (!course) {
+      this.destroyStudentMap();
+      this.currentStudentCourseId = null;
+      container.innerHTML = '';
       return;
     }
 
-    container.innerHTML = headerHtml + `<div id="student-map-canvas" style="width:100%; height:250px; border-radius:14px; overflow:hidden; border:1px solid var(--glass-border);"></div>`;
+    this.currentStudentCourseId = course.id;
+    const coords = this.getCourseCoords(course);
+    const pos = this.lastStudentPosition;
+    const distMeters = pos ? this.haversineMeters(pos.lat, pos.lng, coords.lat, coords.lng) : null;
+    const distInfo = pos
+      ? `${Math.round(distMeters)}m from ${course.room || 'classroom'} (${distMeters <= coords.radius ? 'Within Range' : 'Outside Range'})`
+      : 'Click "Check My Location" to verify classroom range';
 
-    const mapEl = document.getElementById('student-map-canvas');
-    if (!mapEl || !window.L) return;
+    const wrapper = this.ensureStudentSkeleton(container);
+    const canvasEl = document.getElementById('student-map-canvas');
+    const fallbackEl = document.getElementById('student-map-fallback');
+    const distEl = document.getElementById('student-map-distance');
+    const locateBtn = document.getElementById('student-locate-btn');
 
-    if (!this.studentMap) {
-      this.studentMap = window.L.map(mapEl, { zoomControl: true, scrollWheelZoom: false }).setView([coords.lat, coords.lng], 17);
-      window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 19,
-        attribution: '&copy; OpenStreetMap contributors'
-      }).addTo(this.studentMap);
-      this.studentLayerGroup = window.L.layerGroup().addTo(this.studentMap);
-    } else if (this.studentMap.getContainer() !== mapEl) {
-      this.studentMap.remove();
-      this.studentMap = null;
-      this.studentLayerGroup = null;
-      return this.renderStudentMap(courseId);
+    if (distEl) distEl.textContent = distInfo;
+    if (locateBtn) locateBtn.onclick = () => this.locateStudent(course.id);
+
+    if (!this.ensureLeaflet()) {
+      if (canvasEl) canvasEl.style.display = 'none';
+      if (fallbackEl) {
+        fallbackEl.style.display = 'block';
+        this.renderFallbackRadar(fallbackEl, {
+          centerLat: coords.lat,
+          centerLng: coords.lng,
+          radiusM: coords.radius,
+          studentPos: pos
+        });
+      }
+      this.loadLeafletIfNeeded(() => {
+        if (this.currentStudentCourseId) this.renderStudentMap(this.currentStudentCourseId);
+      });
+      return;
     }
 
+    if (fallbackEl) {
+      fallbackEl.style.display = 'none';
+      fallbackEl.innerHTML = '';
+    }
+    if (canvasEl) canvasEl.style.display = 'block';
+    if (!canvasEl) return;
+
+    if (!this.studentMap || this.studentMap.getContainer() !== canvasEl) {
+      if (this.studentMap) {
+        try { this.studentMap.remove(); } catch (e) {}
+      }
+      const created = this.createLeafletMap(canvasEl, coords.lat, coords.lng);
+      this.studentMap = created.map;
+      this.studentLayerGroup = created.layerGroup;
+    } else {
+      this.studentMap.setView([coords.lat, coords.lng], 17, { animate: false });
+    }
+
+    if (!this.studentLayerGroup) {
+      this.studentLayerGroup = window.L.layerGroup().addTo(this.studentMap);
+    }
     this.studentLayerGroup.clearLayers();
-    this.studentMap.setView([coords.lat, coords.lng], 17, { animate: false });
+
     window.L.circle([coords.lat, coords.lng], {
       radius: coords.radius,
       color: '#10b981',
@@ -304,7 +472,14 @@ class MapController {
       fillOpacity: 0.16,
       weight: 2
     }).addTo(this.studentLayerGroup).bindPopup(`<strong>${course.room || 'Classroom'}</strong> (${coords.radius}m radius)`);
-    window.L.marker([coords.lat, coords.lng]).addTo(this.studentLayerGroup).bindPopup(`<strong>${course.code}</strong> ${course.title}`);
+
+    window.L.circleMarker([coords.lat, coords.lng], {
+      radius: 8,
+      color: '#ffffff',
+      weight: 2,
+      fillColor: '#10b981',
+      fillOpacity: 1
+    }).addTo(this.studentLayerGroup).bindPopup(`<strong>${course.code}</strong> ${course.title}`);
 
     if (pos) {
       window.L.circleMarker([pos.lat, pos.lng], {
@@ -315,6 +490,10 @@ class MapController {
         fillOpacity: 0.95
       }).addTo(this.studentLayerGroup).bindPopup('Your current location');
     }
+
+    setTimeout(() => {
+      if (this.studentMap && this.studentMap.invalidateSize) this.studentMap.invalidateSize();
+    }, 50);
   }
 
   locateStudent(courseId) {
@@ -322,6 +501,7 @@ class MapController {
       if (window.app) window.app.showToast('Geolocation is not supported in this browser.', 'error');
       return;
     }
+    if (window.app) window.app.showToast('Checking your GPS location…', 'info');
     navigator.geolocation.getCurrentPosition(
       (position) => {
         this.lastStudentPosition = {
@@ -343,7 +523,7 @@ class MapController {
       (err) => {
         if (window.app) window.app.showToast(`Could not get location: ${err.message}`, 'error');
       },
-      { enableHighAccuracy: true, timeout: 8000 }
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
   }
 }
