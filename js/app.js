@@ -29,7 +29,21 @@ class App {
   }
 
   initCloudSync() {
-    if (window.cloudSync && typeof window.cloudSync.init === 'function') {
+    if (!window.cloudSync) return;
+    const urlCfg = typeof window.cloudSync.getUrlConfig === 'function' ? window.cloudSync.getUrlConfig() : null;
+    if (urlCfg && typeof window.cloudSync.connectFromToken === 'function') {
+      const hash = String(window.location.hash || '');
+      const hashMatch = hash.match(/(?:^#|&)fb=([^&]+)/);
+      const params = new URLSearchParams(window.location.search || '');
+      const token = hashMatch ? hashMatch[1] : params.get('fb');
+      if (token) {
+        window.cloudSync.connectFromToken(token).catch((err) => {
+          console.warn('Cloud sync URL auto-connect failed:', err);
+        });
+        return;
+      }
+    }
+    if (typeof window.cloudSync.init === 'function') {
       window.cloudSync.init().catch((err) => {
         console.warn('Cloud sync auto-init failed:', err);
       });
@@ -40,25 +54,32 @@ class App {
     const btn = document.getElementById('cloud-sync-btn');
     const dot = document.getElementById('cloud-sync-dot');
     const label = document.getElementById('cloud-sync-label');
-    if (!btn || !dot || !label || !window.cloudSync) return;
+    const localBanner = document.getElementById('teacher-local-mode-banner');
+    if (!window.cloudSync) return;
 
     const st = window.cloudSync.getStatus();
-    dot.className = 'sync-dot';
-    if (st.status === 'connected') {
-      dot.classList.add('live');
-      label.textContent = 'Cloud Sync Live';
-      btn.title = `Connected: ${st.databaseURL || ''}`;
-    } else if (st.status === 'connecting') {
-      dot.classList.add('connecting');
-      label.textContent = 'Connecting...';
-      btn.title = 'Connecting to Firebase...';
-    } else if (st.status === 'error') {
-      dot.classList.add('error');
-      label.textContent = 'Sync Error';
-      btn.title = st.message || 'Cloud Sync error';
-    } else {
-      label.textContent = 'Cloud Sync';
-      btn.title = st.configured ? 'Cloud Sync (disconnected)' : 'Click to configure Firebase Cloud Sync';
+    if (btn && dot && label) {
+      dot.className = 'sync-dot';
+      if (st.status === 'connected') {
+        dot.classList.add('live');
+        label.textContent = 'Cloud Sync Live';
+        btn.title = `Connected: ${st.databaseURL || ''}`;
+      } else if (st.status === 'connecting') {
+        dot.classList.add('connecting');
+        label.textContent = 'Connecting...';
+        btn.title = 'Connecting to Firebase...';
+      } else if (st.status === 'error') {
+        dot.classList.add('error');
+        label.textContent = 'Sync Error';
+        btn.title = st.message || 'Cloud Sync error';
+      } else {
+        label.textContent = 'Cloud Sync';
+        btn.title = st.configured ? 'Cloud Sync (disconnected)' : 'Click to configure Firebase Cloud Sync';
+      }
+    }
+
+    if (localBanner) {
+      localBanner.style.display = (st.status === 'connected') ? 'none' : 'block';
     }
   }
 
@@ -524,6 +545,18 @@ class App {
     if (badge) {
       badge.className = `badge badge-${data.status.toLowerCase()}`;
       badge.textContent = data.status;
+    }
+
+    const syncBadge = document.getElementById('success-modal-sync');
+    if (syncBadge) {
+      const synced = data.syncedToCloud || (window.cloudSync && window.cloudSync.isConnected());
+      if (synced) {
+        syncBadge.className = 'badge badge-present';
+        syncBadge.textContent = 'Synced to Cloud';
+      } else {
+        syncBadge.className = 'badge badge-late';
+        syncBadge.textContent = 'Local Mode (this browser only)';
+      }
     }
 
     modal.classList.add('active');
