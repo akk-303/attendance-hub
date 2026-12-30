@@ -208,7 +208,11 @@ class AnalyticsController {
 
   renderTeacherAnalytics(courseId) {
     const container = document.getElementById('teacher-analytics-charts');
-    if (!container || !courseId) return;
+    if (!container) return;
+    if (!courseId) {
+      container.innerHTML = '';
+      return;
+    }
 
     const insights = this.computeCourseInsights(courseId);
     container.innerHTML = `
