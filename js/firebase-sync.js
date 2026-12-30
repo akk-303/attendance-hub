@@ -74,6 +74,78 @@ class CloudSyncManager {
     return cfg;
   }
 
+  encodeConfigForUrl(cfg) {
+    const normalized = this.normalizeConfig(cfg);
+    if (!normalized) return '';
+    const json = JSON.stringify(normalized);
+    if (typeof btoa === 'function' && typeof TextEncoder !== 'undefined') {
+      try {
+        const bytes = new TextEncoder().encode(json);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      } catch (e) {}
+    }
+    return encodeURIComponent(json);
+  }
+
+  decodeConfigFromUrl(token) {
+    if (!token) return null;
+    try {
+      let decoded = token;
+      if (token.startsWith('%7B') || token.startsWith('%7b')) {
+        decoded = decodeURIComponent(token);
+      } else if (!token.startsWith('{')) {
+        if (typeof atob === 'function') {
+          const padded = token.replace(/-/g, '+').replace(/_/g, '/') + '=='.slice(0, (4 - (token.length % 4)) % 4);
+          const bin = atob(padded);
+          if (typeof TextDecoder !== 'undefined') {
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            decoded = new TextDecoder().decode(bytes);
+          } else {
+            decoded = bin;
+          }
+        } else {
+          decoded = decodeURIComponent(token);
+        }
+      }
+      return this.normalizeConfig(JSON.parse(decoded));
+    } catch (e) {
+      return null;
+    }
+  }
+
+  buildSyncLink(cfg) {
+    const target = this.normalizeConfig(cfg) || this.getConfig();
+    if (!target) return '';
+    const encoded = this.encodeConfigForUrl(target);
+    const base = (typeof window !== 'undefined' && window.location)
+      ? `${window.location.origin}${window.location.pathname}`
+      : '';
+    return `${base}#fb=${encoded}`;
+  }
+
+  getUrlConfig() {
+    if (typeof window === 'undefined' || !window.location) return null;
+    try {
+      const hash = String(window.location.hash || '');
+      const hashMatch = hash.match(/(?:^#|&)fb=([^&]+)/);
+      if (hashMatch) {
+        const cfg = this.decodeConfigFromUrl(hashMatch[1]);
+        if (cfg) return cfg;
+      }
+      const search = String(window.location.search || '');
+      const params = new URLSearchParams(search);
+      const fbParam = params.get('fb');
+      if (fbParam) {
+        const cfg = this.decodeConfigFromUrl(fbParam);
+        if (cfg) return cfg;
+      }
+    } catch (e) {}
+    return null;
+  }
+
   getConfig() {
     try {
       const stored = localStorage.getItem(CLOUD_CONFIG_STORAGE_KEY);
@@ -82,7 +154,16 @@ class CloudSyncManager {
         if (parsed) return parsed;
       }
     } catch (e) {}
-    return this.normalizeConfig(window.FIREBASE_CONFIG);
+    const embedded = this.normalizeConfig(window.FIREBASE_CONFIG);
+    if (embedded) return embedded;
+    const fromUrl = this.getUrlConfig();
+    if (fromUrl) {
+      try {
+        localStorage.setItem(CLOUD_CONFIG_STORAGE_KEY, JSON.stringify(fromUrl));
+      } catch (e) {}
+      return fromUrl;
+    }
+    return null;
   }
 
   isConfigured() {
@@ -204,6 +285,15 @@ class CloudSyncManager {
 
         if (window.authManager && window.authManager.isTeacher()) {
           this.refreshTeacherSubscriptions();
+          // Ensure any currently active local session is published to cloud
+          if (window.attendanceStore) {
+            const activeLocal = window.attendanceStore.getSessions().find(
+              s => s.isActive && new Date(s.expiresAt).getTime() > Date.now()
+            );
+            if (activeLocal) {
+              this.publishSession(activeLocal).catch(() => {});
+            }
+          }
         }
 
         return true;
@@ -392,7 +482,7 @@ class CloudSyncManager {
 
     const trimmedId = String(studentId || '').trim().toUpperCase();
     const trimmedName = String(studentName || '').trim();
-    const trimmedCode = String(passcode || '').trim();
+    const trimmedCode = String(passcode || '').replace(/\D/g, '').trim();
     const now = Date.now();
 
     // Fetch latest sessions from cloud
@@ -403,17 +493,23 @@ class CloudSyncManager {
       window.attendanceStore.mergeCloudSessions(sessionList);
     }
 
-    const session = sessionList.find((s) => {
-      const isCodeMatch = String(s.code) === trimmedCode;
-      const matchCourse = courseId ? s.courseId === courseId : true;
-      const isLive = s.isActive === true && new Date(s.expiresAt).getTime() > now;
-      return isCodeMatch && matchCourse && isLive;
-    });
+    const isLiveSession = (s) => s && s.isActive === true && new Date(s.expiresAt).getTime() > now;
+    const codeMatches = (s) => String(s.code || '').trim() === trimmedCode;
+
+    const session = sessionList.find((s) => isLiveSession(s) && codeMatches(s) && (!courseId || s.courseId === courseId))
+      || sessionList.find((s) => isLiveSession(s) && codeMatches(s));
 
     if (!session) {
-      const expired = sessionList.find((s) => String(s.code) === trimmedCode);
+      const expired = sessionList.find((s) => codeMatches(s));
       if (expired) {
         return { success: false, message: 'This attendance session has already ended or expired.' };
+      }
+      const anyLiveCloud = sessionList.some(isLiveSession);
+      if (!anyLiveCloud) {
+        return {
+          success: false,
+          message: 'No active session found in Cloud Sync. Your teacher may not have started a session yet or Cloud Sync publish failed.'
+        };
       }
       return { success: false, message: 'Invalid 4-digit Passcode. Please check the projector screen.' };
     }
@@ -468,12 +564,12 @@ class CloudSyncManager {
   }
 
   async findActiveSessionByCode(code, courseId) {
-    const trimmed = String(code || '').trim();
+    const trimmed = String(code || '').replace(/\D/g, '').trim();
     if (!trimmed) return null;
 
     if (window.attendanceStore) {
       const local = window.attendanceStore.getSessions().find((s) => {
-        const matchCode = String(s.code) === trimmed;
+        const matchCode = String(s.code || '').trim() === trimmed;
         const matchCourse = courseId ? s.courseId === courseId : true;
         return matchCode && matchCourse && s.isActive && new Date(s.expiresAt).getTime() > Date.now();
       });
@@ -487,7 +583,7 @@ class CloudSyncManager {
       const list = Object.values(raw);
       if (window.attendanceStore) window.attendanceStore.mergeCloudSessions(list);
       return list.find((s) => {
-        const matchCode = String(s.code) === trimmed;
+        const matchCode = String(s.code || '').trim() === trimmed;
         const matchCourse = courseId ? s.courseId === courseId : true;
         return matchCode && matchCourse && s.isActive && new Date(s.expiresAt).getTime() > Date.now();
       }) || null;
