@@ -51,7 +51,14 @@ class TeacherController {
         for (const r of records) {
           if (!this.knownRecordIds.has(r.id)) {
             this.knownRecordIds.add(r.id);
-            if (window.app) {
+            if (window.notificationManager) {
+              window.notificationManager.push(
+                'New Check-in',
+                `${r.studentName} (${r.studentId}) marked ${r.status} at ${r.timestamp}`,
+                'success',
+                { toast: true }
+              );
+            } else if (window.app) {
               window.app.showToast(`New check-in: ${r.studentName} (${r.studentId}) — ${r.status}`, 'success');
             }
           }
@@ -90,6 +97,12 @@ class TeacherController {
     this.renderActiveSessionCard();
     this.renderLiveRoster();
     this.renderAnalyticsTable();
+    if (window.analyticsController) {
+      window.analyticsController.renderTeacherAnalytics(this.selectedCourseId);
+    }
+    if (window.mapController) {
+      window.mapController.renderTeacherMap(this.selectedCourseId);
+    }
   }
 
   renderStats() {
@@ -461,19 +474,40 @@ class TeacherController {
     }
   }
 
+  async handleExportPDF() {
+    if (!window.pdfReports) return;
+    await window.pdfReports.exportCourseReport(this.selectedCourseId);
+  }
+
+  async handleSendLowAttendanceAlerts() {
+    if (!window.notificationManager) return;
+    await window.notificationManager.sendLowAttendanceAlerts(this.selectedCourseId);
+  }
+
   handleCreateCourse(e) {
     if (e) e.preventDefault();
     const code = document.getElementById('new-course-code').value;
     const title = document.getElementById('new-course-title').value;
     const schedule = document.getElementById('new-course-schedule').value;
     const room = document.getElementById('new-course-room').value;
+    const latRaw = document.getElementById('new-course-lat') ? document.getElementById('new-course-lat').value : '';
+    const lngRaw = document.getElementById('new-course-lng') ? document.getElementById('new-course-lng').value : '';
+    const radRaw = document.getElementById('new-course-radius') ? document.getElementById('new-course-radius').value : '75';
 
     if (!code || !title) {
       window.app.showToast('Please fill in Course Code and Title.', 'error');
       return;
     }
 
-    const course = window.attendanceStore.createCourse({ code, title, schedule, room });
+    const course = window.attendanceStore.createCourse({
+      code,
+      title,
+      schedule,
+      room,
+      latitude: latRaw ? parseFloat(latRaw) : 40.7128,
+      longitude: lngRaw ? parseFloat(lngRaw) : -74.0060,
+      geofenceRadius: radRaw ? (parseInt(radRaw, 10) || 75) : 75
+    });
     if (window.cloudSync && window.cloudSync.isConnected()) {
       window.cloudSync.publishCourse(course).catch(() => {});
     }
