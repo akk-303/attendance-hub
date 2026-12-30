@@ -9,6 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/styles.css">
   <link rel="stylesheet" href="css/components.css">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 </head>
 <body>
   <!-- Canvas Confetti Layer -->
@@ -47,6 +48,15 @@
           <span id="cloud-sync-dot" class="sync-dot"></span>
           <span id="cloud-sync-label">Cloud Sync</span>
         </button>
+
+        <!-- Notification Bell -->
+        <div class="notif-wrapper">
+          <button id="notif-btn" class="btn-icon" style="position: relative;" onclick="window.notificationManager.togglePanel()" title="Notifications & Alerts">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
+            <span id="notif-badge" class="notif-badge" style="display:none;">0</span>
+          </button>
+          <div id="notif-panel" class="notif-panel"></div>
+        </div>
 
         <!-- Quick Guest Button -->
         <button class="btn btn-secondary btn-sm" onclick="window.app.openModal('guest-checkin-modal'); window.studentController.prefillGuestProfile();">
@@ -190,6 +200,14 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
             Export CSV
           </button>
+          <button class="btn btn-secondary" onclick="window.teacherController.handleExportPDF()" title="Download PDF Attendance Report">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
+            PDF Report
+          </button>
+          <button class="btn btn-secondary" onclick="window.teacherController.handleSendLowAttendanceAlerts()" title="Send Low Attendance (<75%) Alerts">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+            Send Alerts
+          </button>
         </div>
       </div>
 
@@ -239,6 +257,16 @@
       <!-- Active Attendance Launcher Card -->
       <section id="teacher-session-container" style="margin-bottom: 2rem;">
         <!-- Injected via teacher.js -->
+      </section>
+
+      <!-- Phase 3: Analytics Charts -->
+      <section id="teacher-analytics-charts" class="grid-analytics">
+        <!-- Injected via analytics.js -->
+      </section>
+
+      <!-- Phase 3: Classroom Map & Geofence -->
+      <section id="teacher-map-container" class="glass-panel map-section-panel">
+        <!-- Injected via map-controller.js -->
       </section>
 
       <!-- Two-column Lower Section: Live Roster + Analytics -->
@@ -307,6 +335,15 @@
         <div>
           <h1 class="heading-hero" style="margin-bottom: 0.25rem;">Student Attendance Portal</h1>
           <p class="heading-sub" style="margin-bottom: 0;">Submit attendance in seconds and monitor your class standing.</p>
+        </div>
+        <div style="display: flex; gap: 0.6rem; flex-wrap: wrap;">
+          <button class="btn btn-secondary" onclick="window.studentController.handleExportStudentPDF()">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
+            Download My PDF
+          </button>
+          <button class="btn btn-secondary" onclick="window.notificationManager.togglePanel()">
+            Alerts &amp; Notifications
+          </button>
         </div>
       </div>
 
@@ -380,6 +417,12 @@
           </div>
         </div>
       </div>
+
+      <!-- Student Analytics & Classroom Map -->
+      <div id="student-analytics-section" style="margin-bottom: 1.5rem;"></div>
+      <section id="student-map-container" class="glass-panel map-section-panel">
+        <!-- Injected via map-controller.js -->
+      </section>
 
       <!-- Attendance History Table -->
       <div class="glass-panel" style="padding: 1.75rem;">
@@ -575,6 +618,20 @@
           <label class="form-label" for="new-course-room">Classroom / Hall</label>
           <input type="text" id="new-course-room" class="form-input" placeholder="e.g. Science Complex Hall 3">
         </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem;">
+          <div class="form-group">
+            <label class="form-label" for="new-course-lat">Latitude (optional)</label>
+            <input type="number" step="0.000001" id="new-course-lat" class="form-input" placeholder="40.7128" value="40.7128">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="new-course-lng">Longitude (optional)</label>
+            <input type="number" step="0.000001" id="new-course-lng" class="form-input" placeholder="-74.0060" value="-74.0060">
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="new-course-radius">Geofence Radius (meters)</label>
+          <input type="number" id="new-course-radius" class="form-input" min="10" max="500" value="75">
+        </div>
 
         <button type="submit" class="btn btn-primary btn-full btn-lg" style="margin-top: 1rem;">
           Save Course
@@ -632,8 +689,67 @@
     </div>
   </div>
 
+  <!-- 7. AI HELP CHATBOT WIDGET -->
+  <button id="ai-chat-fab" class="ai-chat-fab" onclick="window.aiChatbot.toggle()" title="AI Help Assistant" aria-label="Open AI Help Assistant">
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+      <circle cx="9" cy="10" r="1"></circle>
+      <circle cx="15" cy="10" r="1"></circle>
+    </svg>
+  </button>
+
+  <div id="ai-chat-panel" class="ai-chat-panel" role="dialog" aria-label="AI Help Assistant">
+    <div class="ai-chat-header">
+      <div style="display:flex; align-items:center; gap:0.55rem;">
+        <span style="width:10px; height:10px; border-radius:50%; background:#6ee7b7; box-shadow:0 0 8px #6ee7b7; display:inline-block;"></span>
+        <div>
+          <div style="font-weight:800; font-size:0.95rem;">AttendanceHub AI Assistant</div>
+          <div style="font-size:0.72rem; opacity:0.85;">Instant help &amp; live app answers</div>
+        </div>
+      </div>
+      <div style="display:flex; align-items:center; gap:0.35rem;">
+        <button class="btn-icon" style="width:30px; height:30px; background:rgba(255,255,255,0.15); border:none; color:#fff;" onclick="window.aiChatbot.openSettings()" title="AI Settings (Optional Gemini Key)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+        </button>
+        <button class="btn-icon" style="width:30px; height:30px; background:rgba(255,255,255,0.15); border:none; color:#fff;" onclick="window.aiChatbot.toggle()" title="Close">&times;</button>
+      </div>
+    </div>
+    <div id="ai-chat-messages" class="ai-chat-messages"></div>
+    <form class="ai-chat-footer" onsubmit="window.aiChatbot.handleSend(event)">
+      <div id="ai-chat-chips" class="ai-chat-chips"></div>
+      <div class="ai-chat-input-row">
+        <input id="ai-chat-input" type="text" class="form-input" style="padding:0.55rem 0.75rem; font-size:0.85rem;" placeholder="Ask a question about AttendanceHub..." autocomplete="off">
+        <button type="submit" class="btn btn-primary btn-sm" style="padding:0 0.85rem;">Send</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- 8. AI CHATBOT SETTINGS MODAL (OPTIONAL GEMINI API KEY) -->
+  <div id="ai-chat-settings-modal" class="modal-backdrop">
+    <div class="modal-dialog" style="max-width: 460px;">
+      <div class="modal-header">
+        <h3 class="modal-title">AI Chatbot Settings</h3>
+        <button class="modal-close" onclick="window.app.closeModal('ai-chat-settings-modal')">&times;</button>
+      </div>
+      <p style="font-size:0.86rem; color:var(--text-secondary); margin-bottom:1rem;">
+        The built-in Help Assistant works offline without any key. Optionally add a Google Gemini API key for open-ended AI conversations.
+      </p>
+      <div class="form-group">
+        <label class="form-label" for="gemini-api-key-input">Gemini API Key (Optional, stored locally only)</label>
+        <input type="password" id="gemini-api-key-input" class="form-input" placeholder="AIza...">
+      </div>
+      <div style="display:flex; gap:0.6rem; justify-content:flex-end;">
+        <button class="btn btn-secondary" onclick="window.app.closeModal('ai-chat-settings-modal')">Cancel</button>
+        <button class="btn btn-primary" onclick="window.aiChatbot.saveGeminiKey()">Save Key</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notification Container -->
   <div id="toast-container" class="toast-container"></div>
+
+  <!-- Leaflet Map Engine (CDN with offline SVG fallback) -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" defer></script>
 
   <!-- Application Scripts -->
   <script src="js/confetti.js"></script>
@@ -642,6 +758,11 @@
   <script src="js/auth.js"></script>
   <script src="js/firebase-config.js"></script>
   <script src="js/firebase-sync.js"></script>
+  <script src="js/pdf-reports.js"></script>
+  <script src="js/analytics.js"></script>
+  <script src="js/notifications.js"></script>
+  <script src="js/map-controller.js"></script>
+  <script src="js/ai-chatbot.js"></script>
   <script src="js/teacher.js"></script>
   <script src="js/student.js"></script>
   <script src="js/app.js"></script>
