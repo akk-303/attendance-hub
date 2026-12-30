@@ -601,6 +601,31 @@
 .map-section-panel {
   padding: 1.4rem;
   margin-bottom: 1.75rem;
+  position: relative;
+  z-index: 1;
+}
+
+.leaflet-container {
+  height: 100%;
+  width: 100%;
+  position: relative;
+  z-index: 1;
+  font-family: var(--font-sans);
+  background: rgba(15, 23, 42, 0.25);
+}
+
+.leaflet-container a {
+  color: var(--accent-primary);
+}
+
+.leaflet-control-attribution {
+  font-size: 10px !important;
+  background: rgba(15, 23, 42, 0.7) !important;
+  color: #cbd5e1 !important;
+}
+
+.leaflet-control-attribution a {
+  color: #a5b4fc !important;
 }
 
 /* AI Chatbot Widget (Phase 3) */
