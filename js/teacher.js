@@ -7,6 +7,9 @@ class TeacherController {
   constructor() {
     this.selectedCourseId = null;
     this.timerInterval = null;
+    this.projectorSessionId = null;
+    this.knownSessionId = null;
+    this.knownRecordIds = new Set();
     this.initListeners();
   }
 
@@ -14,7 +17,15 @@ class TeacherController {
     // Listen for storage/data updates
     window.addEventListener('attendance-store-updated', () => {
       if (window.authManager && window.authManager.isTeacher()) {
-        this.render();
+        this.onStoreUpdated();
+      }
+    });
+
+    // Listen for cloud sync status updates
+    window.addEventListener('cloud-sync-status-changed', () => {
+      if (window.authManager && window.authManager.isTeacher()) {
+        this.renderActiveSessionCard();
+        if (this.projectorSessionId) this.updateProjectorLiveStats(this.projectorSessionId);
       }
     });
 
@@ -24,6 +35,40 @@ class TeacherController {
         this.closeProjectorOverlay();
       }
     });
+  }
+
+  onStoreUpdated() {
+    const activeSession = this.selectedCourseId
+      ? window.attendanceStore.getActiveSession(this.selectedCourseId)
+      : null;
+
+    if (activeSession) {
+      const records = window.attendanceStore.getSessionAttendance(activeSession.id);
+      const currentIds = new Set(records.map(r => r.id));
+
+      if (this.knownSessionId === activeSession.id) {
+        // Notify newly arrived check-ins from other devices
+        for (const r of records) {
+          if (!this.knownRecordIds.has(r.id)) {
+            this.knownRecordIds.add(r.id);
+            if (window.app) {
+              window.app.showToast(`New check-in: ${r.studentName} (${r.studentId}) — ${r.status}`, 'success');
+            }
+          }
+        }
+      } else {
+        this.knownSessionId = activeSession.id;
+        this.knownRecordIds = currentIds;
+      }
+    } else {
+      this.knownSessionId = null;
+      this.knownRecordIds = new Set();
+    }
+
+    this.render();
+    if (this.projectorSessionId) {
+      this.updateProjectorLiveStats(this.projectorSessionId);
+    }
   }
 
   init() {
@@ -144,6 +189,10 @@ class TeacherController {
               </div>
             </div>
             <div style="display: flex; align-items: center; gap: 0.75rem;">
+              <button class="btn btn-secondary btn-sm" onclick="window.app.openFirebaseConfigModal()" title="Cloud Sync Status">
+                <span class="sync-dot ${(window.cloudSync && window.cloudSync.isConnected()) ? 'live' : (window.cloudSync && window.cloudSync.getStatus().status === 'error' ? 'error' : '')}"></span>
+                ${(window.cloudSync && window.cloudSync.isConnected()) ? 'Cloud Sync Live' : 'Local Mode'}
+              </button>
               <button class="btn btn-primary" onclick="window.teacherController.openProjectorOverlay('${activeSession.id}')">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
                 Open Projector Mode
@@ -211,6 +260,9 @@ class TeacherController {
     const duration = durSelect ? parseInt(durSelect.value, 10) : 10;
     const session = window.attendanceStore.startSession(this.selectedCourseId, duration);
     if (session) {
+      if (window.cloudSync && window.cloudSync.isConnected()) {
+        window.cloudSync.publishSession(session).catch(() => {});
+      }
       window.app.showToast(`Attendance Session started! Code: ${session.code}`, 'success');
       this.render();
       // Automatically open projector overlay for convenience
@@ -220,6 +272,9 @@ class TeacherController {
 
   handleCloseSession(sessionId) {
     window.attendanceStore.closeSession(sessionId);
+    if (window.cloudSync && window.cloudSync.isConnected()) {
+      window.cloudSync.closeSession(sessionId).catch(() => {});
+    }
     if (this.timerInterval) clearInterval(this.timerInterval);
     this.closeProjectorOverlay();
     window.app.showToast('Attendance Session closed.', 'info');
@@ -234,6 +289,7 @@ class TeacherController {
     const overlay = document.getElementById('projector-modal');
     if (!overlay) return;
 
+    this.projectorSessionId = sessionId;
     document.getElementById('projector-course-title').textContent = `${course ? course.code : ''}: ${course ? course.title : ''}`;
     document.getElementById('projector-pin-code').textContent = session.code;
 
@@ -251,11 +307,51 @@ class TeacherController {
 
     overlay.classList.add('active');
     this.startCountdownTimer(session.expiresAt, 'projector-timer-countdown');
+    this.updateProjectorLiveStats(sessionId);
   }
 
   closeProjectorOverlay() {
+    this.projectorSessionId = null;
     const overlay = document.getElementById('projector-modal');
     if (overlay) overlay.classList.remove('active');
+  }
+
+  updateProjectorLiveStats(sessionId) {
+    if (!sessionId) return;
+    const records = window.attendanceStore.getSessionAttendance(sessionId);
+    const countEl = document.getElementById('projector-live-count');
+    const feedEl = document.getElementById('projector-live-feed');
+    const syncEl = document.getElementById('projector-sync-badge');
+
+    if (countEl) {
+      countEl.textContent = `${records.length} Checked In`;
+    }
+
+    if (syncEl) {
+      if (window.cloudSync && window.cloudSync.isConnected()) {
+        syncEl.innerHTML = '<span class="sync-dot live"></span> Cloud Sync Live';
+        syncEl.style.color = '#6ee7b7';
+      } else {
+        syncEl.innerHTML = '<span class="sync-dot"></span> Local Mode';
+        syncEl.style.color = '#cbd5e1';
+      }
+    }
+
+    if (feedEl) {
+      if (records.length === 0) {
+        feedEl.innerHTML = '<div style="font-size: 0.85rem; opacity: 0.65; text-align: center; padding: 0.5rem;">Waiting for students to check in...</div>';
+      } else {
+        feedEl.innerHTML = records.slice(0, 6).map(r => `
+          <div style="display: flex; justify-content: space-between; align-items: center; padding: 0.45rem 0.75rem; background: rgba(255,255,255,0.1); border-radius: 10px; font-size: 0.85rem;">
+            <span style="font-weight: 700; color: #fff;">${r.studentName} <span style="opacity: 0.65; font-weight: 500;">(${r.studentId})</span></span>
+            <span style="display: flex; align-items: center; gap: 0.5rem;">
+              <span style="opacity: 0.75; font-size: 0.78rem;">${r.timestamp}</span>
+              <span class="badge badge-${r.status.toLowerCase()}">${r.status}</span>
+            </span>
+          </div>
+        `).join('');
+      }
+    }
   }
 
   renderLiveRoster() {
@@ -310,7 +406,10 @@ class TeacherController {
   }
 
   handleOverrideStatus(recordId, newStatus) {
-    window.attendanceStore.updateAttendanceStatus(recordId, newStatus);
+    const updated = window.attendanceStore.updateAttendanceStatus(recordId, newStatus);
+    if (updated && window.cloudSync && window.cloudSync.isConnected()) {
+      window.cloudSync.syncRecordUpsert(updated).catch(() => {});
+    }
     window.app.showToast(`Updated attendance status to ${newStatus}.`, 'success');
     this.render();
   }
@@ -375,6 +474,9 @@ class TeacherController {
     }
 
     const course = window.attendanceStore.createCourse({ code, title, schedule, room });
+    if (window.cloudSync && window.cloudSync.isConnected()) {
+      window.cloudSync.publishCourse(course).catch(() => {});
+    }
     this.selectedCourseId = course.id;
     window.app.closeModal('add-course-modal');
     window.app.showToast(`Course ${course.code} created successfully!`, 'success');
