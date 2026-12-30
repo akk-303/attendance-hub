@@ -7,7 +7,7 @@ class StudentController {
   constructor() {
     this.scanner = null;
     this.submittingCheckIn = false;
-    this.pendingQr = { code: null, course: null, sid: null, exp: null, sig: null, cc: null };
+    this.pendingQr = { code: null, course: null, sid: null, exp: null, sig: null, cc: null, fb: null };
     this.autoOpenedGuest = false;
     this._pinListenersBound = false;
     this.initListeners();
@@ -28,10 +28,18 @@ class StudentController {
       }
     });
 
-    // Auto-fill from URL query parameters (e.g. ?code=1234&course=c-cs101&sid=...&exp=...&sig=...)
+    // Auto-fill from URL query parameters (e.g. ?code=1234&course=c-cs101&sid=...&exp=...&sig=...#fb=...)
     const params = new URLSearchParams(window.location.search);
     const codeParam = params.get('code');
     const courseParam = params.get('course');
+    let fbParam = params.get('fb');
+    if (!fbParam && window.location.hash) {
+      const m = String(window.location.hash).match(/(?:^#|&)fb=([^&]+)/);
+      if (m) fbParam = m[1];
+    }
+    if (fbParam && window.cloudSync && typeof window.cloudSync.connectFromToken === 'function') {
+      window.cloudSync.connectFromToken(fbParam).catch(() => {});
+    }
     if (codeParam) {
       this.pendingQr = {
         code: codeParam.trim(),
@@ -39,7 +47,8 @@ class StudentController {
         sid: params.get('sid'),
         exp: params.get('exp'),
         sig: params.get('sig'),
-        cc: params.get('cc')
+        cc: params.get('cc'),
+        fb: fbParam || null
       };
       this.tryAdoptQrSession(this.pendingQr);
       window.addEventListener('load', () => {
@@ -67,6 +76,10 @@ class StudentController {
     if (!qr || !qr.code) return;
     const code = qr.code;
     const course = qr.course;
+
+    if (qr.fb && window.cloudSync && typeof window.cloudSync.connectFromToken === 'function' && !window.cloudSync.isConnected()) {
+      window.cloudSync.connectFromToken(qr.fb).catch(() => {});
+    }
 
     const adopted = this.tryAdoptQrSession(qr);
 
@@ -306,7 +319,11 @@ class StudentController {
     this.submittingCheckIn = true;
     try {
       let res = null;
+      let usedCloud = false;
       const pos = window.mapController ? window.mapController.lastStudentPosition : null;
+      if (window.cloudSync && typeof window.cloudSync.ensureConnected === 'function') {
+        await window.cloudSync.ensureConnected().catch(() => false);
+      }
       if (window.cloudSync && window.cloudSync.isConnected()) {
         try {
           res = await window.cloudSync.submitAttendanceRemote({
@@ -317,6 +334,7 @@ class StudentController {
             latitude: pos ? pos.lat : undefined,
             longitude: pos ? pos.lng : undefined
           });
+          if (res && res.success) usedCloud = true;
         } catch (cloudErr) {
           console.warn('Cloud check-in failed, falling back to local:', cloudErr);
           window.app.showToast('Cloud sync unreachable — saving attendance locally.', 'info');
@@ -360,9 +378,13 @@ class StudentController {
           courseName: res.courseName,
           courseCode: res.courseCode,
           status: res.status,
-          timestamp: res.record.timestamp
+          timestamp: res.record.timestamp,
+          syncedToCloud: usedCloud
         });
         this.render();
+        if (window.authManager && window.authManager.isTeacher() && window.teacherController) {
+          window.teacherController.render();
+        }
       } else {
         window.app.showToast((res && res.message) || 'Check-in failed.', 'error');
       }
@@ -390,6 +412,9 @@ class StudentController {
 
     if (this.pendingQr && this.pendingQr.code === passcode) {
       this.tryAdoptQrSession(this.pendingQr);
+      if (this.pendingQr.fb && window.cloudSync && typeof window.cloudSync.connectFromToken === 'function') {
+        window.cloudSync.connectFromToken(this.pendingQr.fb).catch(() => {});
+      }
     }
 
     // Cache to localStorage for fast future autofill
@@ -398,6 +423,10 @@ class StudentController {
     this.submittingCheckIn = true;
     try {
       let res = null;
+      let usedCloud = false;
+      if (window.cloudSync && typeof window.cloudSync.ensureConnected === 'function') {
+        await window.cloudSync.ensureConnected().catch(() => false);
+      }
       if (window.cloudSync && window.cloudSync.isConnected()) {
         try {
           res = await window.cloudSync.submitAttendanceRemote({
@@ -405,6 +434,7 @@ class StudentController {
             studentName,
             passcode
           });
+          if (res && res.success) usedCloud = true;
         } catch (cloudErr) {
           console.warn('Cloud guest check-in failed, falling back to local:', cloudErr);
           window.app.showToast('Cloud sync unreachable — saving attendance locally.', 'info');
@@ -435,9 +465,19 @@ class StudentController {
           courseName: res.courseName,
           courseCode: res.courseCode,
           status: res.status,
-          timestamp: res.record.timestamp
+          timestamp: res.record.timestamp,
+          syncedToCloud: usedCloud
         });
         if (pinInput) pinInput.value = '';
+        if (window.authManager && window.authManager.isStudent() && window.studentController) {
+          window.studentController.render();
+        }
+        if (window.authManager && window.authManager.isTeacher() && window.teacherController) {
+          window.teacherController.render();
+          if (window.teacherController.projectorSessionId) {
+            window.teacherController.updateProjectorLiveStats(window.teacherController.projectorSessionId);
+          }
+        }
       } else {
         window.app.showToast((res && res.message) || 'Check-in failed.', 'error');
       }
@@ -491,13 +531,14 @@ class StudentController {
     this.closeCameraScanner();
     window.app.showToast('QR Code scanned successfully!', 'success');
 
-    // Extract PIN code, course, and signed session token if URL, or raw 4-digit code
+    // Extract PIN code, course, signed session token, and optional Firebase config token
     let pin = '';
     let course = '';
     let sid = null;
     let exp = null;
     let sig = null;
     let cc = null;
+    let fb = null;
 
     try {
       const text = String(qrText || '').trim();
@@ -509,6 +550,11 @@ class StudentController {
         exp = url.searchParams.get('exp');
         sig = url.searchParams.get('sig');
         cc = url.searchParams.get('cc');
+        fb = url.searchParams.get('fb');
+        if (!fb && url.hash) {
+          const hm = url.hash.match(/(?:^#|&)fb=([^&]+)/);
+          if (hm) fb = hm[1];
+        }
       } else if (/^\d{4}$/.test(text)) {
         pin = text;
       }
@@ -521,11 +567,16 @@ class StudentController {
       if (expMatch) exp = expMatch[1];
       const sigMatch = String(qrText || '').match(/[?&]sig=([a-z0-9]+)/i);
       if (sigMatch) sig = sigMatch[1];
+      const fbMatch = String(qrText || '').match(/(?:#|&|\?)fb=([^&]+)/);
+      if (fbMatch) fb = fbMatch[1];
     }
 
     if (pin) {
-      const qrPayload = { code: pin, course: course || null, sid, exp, sig, cc };
+      const qrPayload = { code: pin, course: course || null, sid, exp, sig, cc, fb };
       this.pendingQr = qrPayload;
+      if (fb && window.cloudSync && typeof window.cloudSync.connectFromToken === 'function') {
+        window.cloudSync.connectFromToken(fb).catch(() => {});
+      }
       const adopted = this.tryAdoptQrSession(qrPayload);
 
       if (targetType === 'guest') {
