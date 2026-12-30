@@ -1,0 +1,198 @@
+/**
+ * Main Application Orchestrator - AttendanceHub
+ * Handles routing, theme switching, modal management, toasts, and multi-tab synchronization.
+ */
+
+class App {
+  constructor() {
+    this.currentTheme = localStorage.getItem('attendance_theme') || 'dark';
+    this.init();
+  }
+
+  init() {
+    this.applyTheme(this.currentTheme);
+    this.setupEventListeners();
+    this.syncAuthState();
+
+    // Listen for storage changes across other tabs
+    window.addEventListener('storage', (e) => {
+      if (e.key && e.key.startsWith('attendance_')) {
+        window.attendanceStore.broadcastChange();
+      }
+    });
+  }
+
+  setupEventListeners() {
+    // Theme toggle button
+    const themeBtn = document.getElementById('theme-toggle-btn');
+    if (themeBtn) {
+      themeBtn.addEventListener('click', () => {
+        this.toggleTheme();
+      });
+    }
+
+    // Auth state changed listener
+    window.addEventListener('auth-state-changed', () => {
+      this.syncAuthState();
+    });
+
+    // Close modals on backdrop click
+    document.querySelectorAll('.modal-backdrop').forEach(modal => {
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) {
+          modal.classList.remove('active');
+        }
+      });
+    });
+  }
+
+  applyTheme(theme) {
+    this.currentTheme = theme;
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('attendance_theme', theme);
+
+    const icon = document.getElementById('theme-icon');
+    if (icon) {
+      icon.innerHTML = theme === 'dark' 
+        ? '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>'
+        : '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>';
+    }
+  }
+
+  toggleTheme() {
+    this.applyTheme(this.currentTheme === 'dark' ? 'light' : 'dark');
+  }
+
+  syncAuthState() {
+    const user = window.authManager.getCurrentUser();
+    const navUserBadge = document.getElementById('nav-user-badge');
+    const navLoginBtn = document.getElementById('nav-login-btn');
+    const navLogoutBtn = document.getElementById('nav-logout-btn');
+    const rolePillGroup = document.getElementById('nav-role-pills');
+
+    const authView = document.getElementById('auth-view');
+    const teacherView = document.getElementById('teacher-view');
+    const studentView = document.getElementById('student-view');
+
+    // Hide all main views first
+    if (authView) authView.classList.remove('active');
+    if (teacherView) teacherView.classList.remove('active');
+    if (studentView) studentView.classList.remove('active');
+
+    if (user) {
+      if (navLoginBtn) navLoginBtn.style.display = 'none';
+      if (navLogoutBtn) navLogoutBtn.style.display = 'inline-flex';
+      if (navUserBadge) {
+        navUserBadge.style.display = 'flex';
+        document.getElementById('nav-user-avatar').textContent = user.name.charAt(0).toUpperCase();
+        document.getElementById('nav-user-name').textContent = user.name;
+        document.getElementById('nav-user-role').textContent = user.role.toUpperCase();
+      }
+      if (rolePillGroup) rolePillGroup.style.display = 'inline-flex';
+
+      // Update role pills active state
+      const teacherPill = document.getElementById('pill-teacher');
+      const studentPill = document.getElementById('pill-student');
+      if (teacherPill) teacherPill.classList.toggle('active', user.role === 'teacher');
+      if (studentPill) studentPill.classList.toggle('active', user.role === 'student');
+
+      if (user.role === 'teacher') {
+        if (teacherView) teacherView.classList.add('active');
+        window.teacherController.init();
+      } else {
+        if (studentView) studentView.classList.add('active');
+        window.studentController.init();
+      }
+    } else {
+      // Logged out
+      if (navLoginBtn) navLoginBtn.style.display = 'inline-flex';
+      if (navLogoutBtn) navLogoutBtn.style.display = 'none';
+      if (navUserBadge) navUserBadge.style.display = 'none';
+      if (rolePillGroup) rolePillGroup.style.display = 'none';
+
+      if (authView) authView.classList.add('active');
+    }
+  }
+
+  switchRole(targetRole) {
+    const user = window.authManager.getCurrentUser();
+    if (!user) return;
+
+    if (targetRole === 'teacher') {
+      window.authManager.loginAsDemoTeacher();
+      this.showToast('Switched to Teacher Workspace', 'info');
+    } else {
+      window.authManager.loginAsDemoStudent();
+      this.showToast('Switched to Student Workspace', 'info');
+    }
+  }
+
+  openModal(modalId) {
+    const modal = document.getElementById(modalId);
+    if (modal) modal.classList.add('active');
+  }
+
+  closeModal(modalId) {
+    const modal = document.getElementById(modalId);
+    if (modal) modal.classList.remove('active');
+  }
+
+  showSuccessModal(data) {
+    const modal = document.getElementById('attendance-success-modal');
+    if (!modal) return;
+
+    document.getElementById('success-modal-student').textContent = `${data.studentName} (${data.studentId})`;
+    document.getElementById('success-modal-course').textContent = `${data.courseCode ? data.courseCode + ' - ' : ''}${data.courseName}`;
+    document.getElementById('success-modal-time').textContent = data.timestamp;
+    
+    const badge = document.getElementById('success-modal-status');
+    if (badge) {
+      badge.className = `badge badge-${data.status.toLowerCase()}`;
+      badge.textContent = data.status;
+    }
+
+    modal.classList.add('active');
+  }
+
+  showToast(message, type = 'info') {
+    const container = document.getElementById('toast-container');
+    if (!container) return;
+
+    const toast = document.createElement('div');
+    toast.className = `toast toast-${type}`;
+
+    let iconSvg = '';
+    if (type === 'success') {
+      iconSvg = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" color="var(--accent-emerald)"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>';
+    } else if (type === 'error') {
+      iconSvg = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" color="var(--accent-rose)"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>';
+    } else {
+      iconSvg = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" color="var(--accent-primary)"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>';
+    }
+
+    toast.innerHTML = `
+      <span class="toast-icon">${iconSvg}</span>
+      <span style="flex: 1;">${message}</span>
+    `;
+
+    container.appendChild(toast);
+
+    setTimeout(() => {
+      toast.style.opacity = '0';
+      toast.style.transform = 'translateY(10px)';
+      toast.style.transition = 'all 0.3s ease';
+      setTimeout(() => toast.remove(), 300);
+    }, 4000);
+  }
+
+  resetAllData() {
+    if (confirm('Are you sure you want to reset all attendance, session, and course records back to the fresh demo state?')) {
+      window.attendanceStore.initDemoData(true);
+      this.showToast('All data has been reset to default demo values.', 'info');
+      this.syncAuthState();
+    }
+  }
+}
+
+// Global App Instance
+window.app = new App();
