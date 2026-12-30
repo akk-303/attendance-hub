@@ -180,6 +180,22 @@ class App {
     }
   }
 
+  async handleCopyStudentSyncLink() {
+    if (!window.cloudSync) return;
+    const cfg = window.cloudSync.getConfig();
+    if (!cfg) {
+      this.showToast('Connect & save a Firebase config first.', 'error');
+      return;
+    }
+    const link = window.cloudSync.buildSyncLink(cfg);
+    try {
+      await navigator.clipboard.writeText(link);
+      this.showToast('Student Sync Link copied! Share it so students auto-connect to Firebase.', 'success');
+    } catch (e) {
+      this.showToast('Copy failed — share this link manually: ' + link, 'info');
+    }
+  }
+
   async copyFirebaseRules() {
     const snippet = window.FIREBASE_RULES_SNIPPET || '';
     try {
