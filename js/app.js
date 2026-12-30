@@ -15,11 +15,15 @@ class App {
     this.syncAuthState();
     this.updateCloudSyncUI();
     this.initCloudSync();
+    if (window.notificationManager) {
+      window.notificationManager.updateBadge();
+    }
 
     // Listen for storage changes across other tabs
     window.addEventListener('storage', (e) => {
       if (e.key && e.key.startsWith('attendance_')) {
         window.attendanceStore.broadcastChange();
+        if (window.notificationManager) window.notificationManager.updateBadge();
       }
     });
   }
@@ -201,11 +205,23 @@ class App {
       if (window.cloudSync && window.cloudSync.isConnected()) {
         window.cloudSync.refreshTeacherSubscriptions();
       }
+      if (window.aiChatbot && window.aiChatbot.initialized) {
+        window.aiChatbot.renderSuggestions();
+      }
     });
 
     // Cloud sync status listener
     window.addEventListener('cloud-sync-status-changed', () => {
       this.updateCloudSyncUI();
+    });
+
+    // Close notification panel on outside click
+    document.addEventListener('click', (e) => {
+      const panel = document.getElementById('notif-panel');
+      const btn = document.getElementById('notif-btn');
+      if (panel && panel.classList.contains('active') && !panel.contains(e.target) && btn && !btn.contains(e.target)) {
+        if (window.notificationManager) window.notificationManager.closePanel();
+      }
     });
 
     // Close modals on backdrop click
