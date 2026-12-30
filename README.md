@@ -33,6 +33,7 @@ A gorgeous, fast, and intuitive student attendance web application built with **
 - **Light & Dark Mode:** Instant toggle with persistent preference memory.
 - **Toast Notifications:** Real-time alerts for actions and errors.
 - **Preloaded Demo Accounts & Data:** Ready to test immediately.
+- **Email Verification After Registration:** New accounts must verify their email with a 6-digit code (15-minute expiry, 30-second resend cooldown) before signing in. Sends via EmailJS when configured, or displays an auto-fillable demo code in local mode.
 
 ### ☁️ Cloud Sync (Firebase Realtime Database)
 - **Cross-Device Live Roster:** Teacher starts a session → QR code syncs to Firebase → students on their phones scan the QR and check in → the teacher's Live Roster and Projector Mode update in real time automatically.
