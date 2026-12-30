@@ -7,8 +7,9 @@ class StudentController {
   constructor() {
     this.scanner = null;
     this.submittingCheckIn = false;
-    this.pendingQr = { code: null, course: null };
+    this.pendingQr = { code: null, course: null, sid: null, exp: null, sig: null, cc: null };
     this.autoOpenedGuest = false;
+    this._pinListenersBound = false;
     this.initListeners();
   }
 
@@ -27,21 +28,47 @@ class StudentController {
       }
     });
 
-    // Auto-fill from URL query parameters (e.g. ?code=1234&course=c-cs101)
+    // Auto-fill from URL query parameters (e.g. ?code=1234&course=c-cs101&sid=...&exp=...&sig=...)
     const params = new URLSearchParams(window.location.search);
     const codeParam = params.get('code');
     const courseParam = params.get('course');
     if (codeParam) {
-      this.pendingQr = { code: codeParam.trim(), course: courseParam ? courseParam.trim() : null };
+      this.pendingQr = {
+        code: codeParam.trim(),
+        course: courseParam ? courseParam.trim() : null,
+        sid: params.get('sid'),
+        exp: params.get('exp'),
+        sig: params.get('sig'),
+        cc: params.get('cc')
+      };
+      this.tryAdoptQrSession(this.pendingQr);
       window.addEventListener('load', () => {
         setTimeout(() => this.applyPendingQrParams(), 400);
       });
     }
   }
 
+  tryAdoptQrSession(qr) {
+    if (!qr || !qr.code || !window.attendanceStore || typeof window.attendanceStore.adoptSessionFromQr !== 'function') {
+      return null;
+    }
+    return window.attendanceStore.adoptSessionFromQr({
+      courseId: qr.course,
+      code: qr.code,
+      sessionId: qr.sid,
+      exp: qr.exp,
+      sig: qr.sig,
+      courseCode: qr.cc
+    });
+  }
+
   applyPendingQrParams() {
-    const { code, course } = this.pendingQr;
-    if (!code) return;
+    const qr = this.pendingQr;
+    if (!qr || !qr.code) return;
+    const code = qr.code;
+    const course = qr.course;
+
+    const adopted = this.tryAdoptQrSession(qr);
 
     const pinInputs = document.querySelectorAll('.pin-digit-box');
     if (pinInputs.length === 4) {
@@ -51,7 +78,7 @@ class StudentController {
     }
 
     const guestCodeInput = document.getElementById('guest-pin-input');
-    if (guestCodeInput && !guestCodeInput.value) {
+    if (guestCodeInput) {
       guestCodeInput.value = code;
     }
 
@@ -59,8 +86,11 @@ class StudentController {
     if (!resolvedCourseId && window.attendanceStore) {
       const sessions = window.attendanceStore.getSessions();
       const now = Date.now();
-      const match = sessions.find(s => String(s.code) === code && s.isActive && new Date(s.expiresAt).getTime() > now);
+      const match = sessions.find(s => String(s.code || '').trim() === code && s.isActive && new Date(s.expiresAt).getTime() > now);
       if (match) resolvedCourseId = match.courseId;
+    }
+    if (!resolvedCourseId && adopted && adopted.session) {
+      resolvedCourseId = adopted.session.courseId;
     }
 
     if (resolvedCourseId) {
@@ -94,11 +124,25 @@ class StudentController {
   }
 
   setupPinInputBoxes() {
+    if (this._pinListenersBound) return;
     const boxes = document.querySelectorAll('.pin-digit-box');
+    if (!boxes.length) return;
+    this._pinListenersBound = true;
+
     boxes.forEach((box, idx) => {
       box.addEventListener('input', (e) => {
-        const val = e.target.value;
-        if (val.length === 1 && idx < boxes.length - 1) {
+        const raw = String(e.target.value || '').replace(/\D/g, '');
+        if (raw.length > 1) {
+          const chars = raw.slice(0, boxes.length - idx);
+          chars.split('').forEach((ch, offset) => {
+            if (boxes[idx + offset]) boxes[idx + offset].value = ch;
+          });
+          const nextIdx = Math.min(boxes.length - 1, idx + chars.length);
+          boxes[nextIdx].focus();
+          return;
+        }
+        e.target.value = raw.slice(0, 1);
+        if (raw.length === 1 && idx < boxes.length - 1) {
           boxes[idx + 1].focus();
         }
       });
@@ -106,14 +150,19 @@ class StudentController {
       box.addEventListener('keydown', (e) => {
         if (e.key === 'Backspace' && !box.value && idx > 0) {
           boxes[idx - 1].focus();
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          this.handleSubmitStudentCheckin();
         }
       });
 
       box.addEventListener('paste', (e) => {
         e.preventDefault();
-        const text = (e.clipboardData || window.clipboardData).getData('text').trim();
-        if (/^\d{4}$/.test(text)) {
-          boxes.forEach((b, i) => b.value = text[i]);
+        const text = (e.clipboardData || window.clipboardData).getData('text') || '';
+        const digits = text.replace(/\D/g, '');
+        if (digits.length >= 4) {
+          const four = digits.slice(0, 4);
+          boxes.forEach((b, i) => b.value = four[i]);
           boxes[3].focus();
         }
       });
@@ -123,7 +172,7 @@ class StudentController {
   getEnteredPin() {
     const boxes = document.querySelectorAll('.pin-digit-box');
     let pin = '';
-    boxes.forEach(b => pin += b.value.trim());
+    boxes.forEach(b => pin += String(b.value || '').replace(/\D/g, ''));
     return pin;
   }
 
@@ -240,10 +289,14 @@ class StudentController {
       return;
     }
 
-    const pin = this.getEnteredPin();
+    const pin = this.getEnteredPin().replace(/\D/g, '');
     if (pin.length !== 4) {
       window.app.showToast('Please enter the 4-digit Passcode displayed by your instructor.', 'error');
       return;
+    }
+
+    if (this.pendingQr && this.pendingQr.code === pin) {
+      this.tryAdoptQrSession(this.pendingQr);
     }
 
     const courseSelect = document.getElementById('student-course-select');
@@ -328,11 +381,15 @@ class StudentController {
 
     const studentId = idInput ? idInput.value.trim() : '';
     const studentName = nameInput ? nameInput.value.trim() : '';
-    const passcode = pinInput ? pinInput.value.trim() : '';
+    const passcode = pinInput ? pinInput.value.replace(/\D/g, '').trim() : '';
 
     if (!studentId || !studentName || passcode.length !== 4) {
       window.app.showToast('Please provide your Student ID, Full Name, and the 4-digit PIN.', 'error');
       return;
+    }
+
+    if (this.pendingQr && this.pendingQr.code === passcode) {
+      this.tryAdoptQrSession(this.pendingQr);
     }
 
     // Cache to localStorage for fast future autofill
@@ -432,37 +489,71 @@ class StudentController {
 
   handleQrScanResult(qrText, targetType) {
     this.closeCameraScanner();
-    window.app.showToast('QR Code Scanned successfully!', 'success');
+    window.app.showToast('QR Code scanned successfully!', 'success');
 
-    // Extract PIN code and course if URL, or raw code
+    // Extract PIN code, course, and signed session token if URL, or raw 4-digit code
     let pin = '';
     let course = '';
+    let sid = null;
+    let exp = null;
+    let sig = null;
+    let cc = null;
 
     try {
-      if (qrText.includes('code=')) {
-        const url = new URL(qrText);
-        pin = url.searchParams.get('code') || '';
-        course = url.searchParams.get('course') || '';
-      } else if (/^\d{4}$/.test(qrText.trim())) {
-        pin = qrText.trim();
+      const text = String(qrText || '').trim();
+      if (text.includes('code=')) {
+        const url = new URL(text, window.location.origin);
+        pin = (url.searchParams.get('code') || '').trim();
+        course = (url.searchParams.get('course') || '').trim();
+        sid = url.searchParams.get('sid');
+        exp = url.searchParams.get('exp');
+        sig = url.searchParams.get('sig');
+        cc = url.searchParams.get('cc');
+      } else if (/^\d{4}$/.test(text)) {
+        pin = text;
       }
     } catch (e) {
-      const match = qrText.match(/code=(\d{4})/);
+      const match = String(qrText || '').match(/code=(\d{4})/);
       if (match) pin = match[1];
+      const sidMatch = String(qrText || '').match(/[?&]sid=([^&]+)/);
+      if (sidMatch) sid = decodeURIComponent(sidMatch[1]);
+      const expMatch = String(qrText || '').match(/[?&]exp=(\d+)/);
+      if (expMatch) exp = expMatch[1];
+      const sigMatch = String(qrText || '').match(/[?&]sig=([a-z0-9]+)/i);
+      if (sigMatch) sig = sigMatch[1];
     }
 
     if (pin) {
+      const qrPayload = { code: pin, course: course || null, sid, exp, sig, cc };
+      this.pendingQr = qrPayload;
+      const adopted = this.tryAdoptQrSession(qrPayload);
+
       if (targetType === 'guest') {
         const pinInput = document.getElementById('guest-pin-input');
         if (pinInput) pinInput.value = pin;
       } else {
+        // Only auto-submit if the scanned QR carried a valid live session token or exists locally
+        const hasValidSession = (adopted && adopted.valid) || (() => {
+          const now = Date.now();
+          return window.attendanceStore.getSessions().some(s =>
+            String(s.code || '').trim() === pin && s.isActive && new Date(s.expiresAt).getTime() > now
+          );
+        })();
+
+        if (!hasValidSession && adopted && adopted.invalidSignature) {
+          window.app.showToast('QR code signature invalid. Ask your teacher for a fresh QR code.', 'error');
+          return;
+        }
+
         const boxes = document.querySelectorAll('.pin-digit-box');
         if (boxes.length === 4) {
           for (let i = 0; i < 4; i++) boxes[i].value = pin[i] || '';
         }
         if (course) {
           const courseSelect = document.getElementById('student-course-select');
-          if (courseSelect) courseSelect.value = course;
+          if (courseSelect && Array.from(courseSelect.options).some(o => o.value === course)) {
+            courseSelect.value = course;
+          }
         }
         // Auto trigger submit
         this.handleSubmitStudentCheckin();
