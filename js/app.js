@@ -325,6 +325,177 @@ class App {
     if (modal) modal.classList.remove('active');
   }
 
+  // --- Email Verification Flow ---
+  openEmailVerifyModal(info = {}) {
+    const modal = document.getElementById('email-verify-modal');
+    if (!modal) return;
+
+    this.pendingVerifyEmail = info.email || this.pendingVerifyEmail || '';
+    if (window.authManager) {
+      window.authManager.pendingVerificationEmail = this.pendingVerifyEmail;
+    }
+
+    const emailEl = document.getElementById('verify-email-address');
+    if (emailEl) emailEl.textContent = this.pendingVerifyEmail;
+
+    const inputEl = document.getElementById('verify-code-input');
+    if (inputEl) inputEl.value = '';
+
+    const msgEl = document.getElementById('verify-message');
+    if (msgEl) {
+      msgEl.textContent = '';
+      msgEl.style.color = '';
+    }
+
+    this.updateVerifyDemoBanner(info.code, info.deliveryMethod);
+
+    const cooldown = info.cooldownSeconds !== undefined
+      ? info.cooldownSeconds
+      : (window.authManager ? window.authManager.getVerificationCooldownRemaining(this.pendingVerifyEmail) : 0);
+    this.startVerifyResendCooldown(cooldown);
+
+    this.openModal('email-verify-modal');
+    if (inputEl) setTimeout(() => inputEl.focus(), 80);
+  }
+
+  updateVerifyDemoBanner(code, deliveryMethod) {
+    const banner = document.getElementById('verify-demo-banner');
+    const codeText = document.getElementById('verify-demo-code');
+    const descText = document.getElementById('verify-demo-desc');
+
+    if (!banner || !codeText) return;
+
+    if (code) {
+      banner.style.display = 'block';
+      codeText.textContent = code;
+      if (descText) {
+        descText.textContent = deliveryMethod === 'email'
+          ? 'Email service connected. Code sent to your inbox (shown here for convenience in this browser).'
+          : 'Email service not configured (Local Mode). For demo/testing, use this 6-digit verification code:';
+      }
+    } else {
+      banner.style.display = 'none';
+      codeText.textContent = '';
+    }
+  }
+
+  startVerifyResendCooldown(seconds) {
+    if (this._verifyCooldownInterval) {
+      clearInterval(this._verifyCooldownInterval);
+      this._verifyCooldownInterval = null;
+    }
+    const btn = document.getElementById('verify-resend-btn');
+    if (!btn) return;
+
+    let remaining = Math.max(0, Number(seconds) || 0);
+    const render = () => {
+      if (remaining > 0) {
+        btn.disabled = true;
+        btn.textContent = `Resend Code (${remaining}s)`;
+      } else {
+        btn.disabled = false;
+        btn.textContent = 'Resend Code';
+      }
+    };
+
+    render();
+    if (remaining > 0) {
+      this._verifyCooldownInterval = setInterval(() => {
+        remaining--;
+        if (remaining <= 0) {
+          clearInterval(this._verifyCooldownInterval);
+          this._verifyCooldownInterval = null;
+        }
+        render();
+      }, 1000);
+    }
+  }
+
+  closeEmailVerifyModal() {
+    if (this._verifyCooldownInterval) {
+      clearInterval(this._verifyCooldownInterval);
+      this._verifyCooldownInterval = null;
+    }
+    this.closeModal('email-verify-modal');
+  }
+
+  autofillVerifyCode() {
+    const codeEl = document.getElementById('verify-demo-code');
+    const inputEl = document.getElementById('verify-code-input');
+    if (codeEl && inputEl && codeEl.textContent) {
+      inputEl.value = codeEl.textContent.trim();
+      inputEl.focus();
+    }
+  }
+
+  copyVerifyCode() {
+    const codeEl = document.getElementById('verify-demo-code');
+    if (!codeEl || !codeEl.textContent) return;
+    navigator.clipboard.writeText(codeEl.textContent.trim())
+      .then(() => this.showToast('Verification code copied to clipboard.', 'success'))
+      .catch(() => this.showToast('Select and copy the code manually.', 'info'));
+  }
+
+  handleVerifyEmailSubmit() {
+    const inputEl = document.getElementById('verify-code-input');
+    const msgEl = document.getElementById('verify-message');
+    const code = inputEl ? inputEl.value.trim() : '';
+    const email = this.pendingVerifyEmail;
+
+    if (!/^\d{6}$/.test(code)) {
+      if (msgEl) {
+        msgEl.style.color = 'var(--accent-rose)';
+        msgEl.textContent = 'Please enter the 6-digit numeric verification code.';
+      }
+      return;
+    }
+
+    const res = window.authManager.verifyEmail(email, code);
+    if (res.success) {
+      this.closeEmailVerifyModal();
+      this.showToast(`Email verified! Welcome ${res.user.name}!`, 'success');
+      if (window.notificationManager) {
+        window.notificationManager.push(
+          'Email Verified',
+          `Your email ${email} is now verified.`,
+          'success',
+          { browser: false }
+        );
+      }
+    } else {
+      if (msgEl) {
+        msgEl.style.color = 'var(--accent-rose)';
+        msgEl.textContent = res.message || 'Verification failed.';
+      }
+      this.showToast(res.message || 'Verification failed.', 'error');
+    }
+  }
+
+  async handleResendVerification() {
+    const email = this.pendingVerifyEmail;
+    const msgEl = document.getElementById('verify-message');
+    const res = await window.authManager.resendVerificationCode(email);
+
+    if (res.success) {
+      this.showToast(res.message || 'New verification code sent.', 'success');
+      if (msgEl) {
+        msgEl.style.color = 'var(--accent-emerald)';
+        msgEl.textContent = res.message || 'New verification code sent.';
+      }
+      this.updateVerifyDemoBanner(res.code, res.deliveryMethod);
+      this.startVerifyResendCooldown(res.cooldownSeconds);
+    } else {
+      if (res.cooldownSeconds) {
+        this.startVerifyResendCooldown(res.cooldownSeconds);
+      }
+      if (msgEl) {
+        msgEl.style.color = 'var(--accent-rose)';
+        msgEl.textContent = res.message || 'Could not resend code.';
+      }
+      this.showToast(res.message || 'Could not resend code.', 'error');
+    }
+  }
+
   showSuccessModal(data) {
     const modal = document.getElementById('attendance-success-modal');
     if (!modal) return;
