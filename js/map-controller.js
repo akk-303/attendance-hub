@@ -101,7 +101,10 @@ class MapController {
     if (!container) return;
     const store = window.attendanceStore;
     const course = store.getCourseById(courseId) || store.getCourses()[0];
-    if (!course) return;
+    if (!course) {
+      container.innerHTML = '';
+      return;
+    }
 
     const coords = this.getCourseCoords(course);
     const activeSession = store.getActiveSession(course.id);
