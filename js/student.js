@@ -140,6 +140,16 @@ class StudentController {
     this.renderCourseSelect();
     this.renderPersonalStats(user.studentId);
     this.renderAttendanceHistory(user.studentId);
+
+    const courseSelect = document.getElementById('student-course-select');
+    const selectedCourseId = courseSelect && courseSelect.value ? courseSelect.value : (window.attendanceStore.getCourses()[0]?.id || null);
+
+    if (window.analyticsController) {
+      window.analyticsController.renderStudentAnalytics(user.studentId);
+    }
+    if (window.mapController) {
+      window.mapController.renderStudentMap(selectedCourseId);
+    }
   }
 
   renderCourseSelect() {
@@ -160,6 +170,12 @@ class StudentController {
     if (preferred && Array.from(select.options).some(o => o.value === preferred)) {
       select.value = preferred;
     }
+
+    select.onchange = () => {
+      if (window.mapController) {
+        window.mapController.renderStudentMap(select.value);
+      }
+    };
   }
 
   renderPersonalStats(studentId) {
@@ -237,13 +253,16 @@ class StudentController {
     this.submittingCheckIn = true;
     try {
       let res = null;
+      const pos = window.mapController ? window.mapController.lastStudentPosition : null;
       if (window.cloudSync && window.cloudSync.isConnected()) {
         try {
           res = await window.cloudSync.submitAttendanceRemote({
             studentId,
             studentName: user.name,
             passcode: pin,
-            courseId
+            courseId,
+            latitude: pos ? pos.lat : undefined,
+            longitude: pos ? pos.lng : undefined
           });
         } catch (cloudErr) {
           console.warn('Cloud check-in failed, falling back to local:', cloudErr);
@@ -255,7 +274,9 @@ class StudentController {
           studentId,
           studentName: user.name,
           passcode: pin,
-          courseId
+          courseId,
+          latitude: pos ? pos.lat : undefined,
+          longitude: pos ? pos.lng : undefined
         });
       }
 
@@ -263,6 +284,23 @@ class StudentController {
         // Fire celebratory confetti!
         if (window.confetti) window.confetti.fire();
         this.clearPinBoxes();
+        if (window.notificationManager) {
+          const stats = window.attendanceStore.getStudentStats(studentId);
+          window.notificationManager.push(
+            'Attendance Confirmed',
+            `${res.courseCode || 'Class'} marked ${res.status} at ${res.record.timestamp} (${stats.rate}% overall).`,
+            'success',
+            { browser: true }
+          );
+          if (stats.rate < 75) {
+            window.notificationManager.push(
+              'Low Attendance Warning',
+              `Your overall rate is ${stats.rate}% (below 75% requirement).`,
+              'warning',
+              { browser: false }
+            );
+          }
+        }
         window.app.showSuccessModal({
           studentName: user.name,
           studentId,
@@ -325,6 +363,14 @@ class StudentController {
 
       if (res && res.success) {
         if (window.confetti) window.confetti.fire();
+        if (window.notificationManager) {
+          window.notificationManager.push(
+            'Guest Check-in Confirmed',
+            `${studentName} (${studentId}) marked ${res.status} for ${res.courseCode || 'class'}.`,
+            'success',
+            { browser: true }
+          );
+        }
         window.app.closeModal('guest-checkin-modal');
         window.app.showSuccessModal({
           studentName,
@@ -422,6 +468,13 @@ class StudentController {
         this.handleSubmitStudentCheckin();
       }
     }
+  }
+
+  async handleExportStudentPDF() {
+    const user = window.authManager.getCurrentUser();
+    if (!user || !window.pdfReports) return;
+    const studentId = user.studentId || 'STU-' + user.name.replace(/\s+/g, '').toUpperCase();
+    await window.pdfReports.exportStudentReport(studentId);
   }
 }
 
