@@ -25,7 +25,11 @@ class TeacherController {
     window.addEventListener('cloud-sync-status-changed', () => {
       if (window.authManager && window.authManager.isTeacher()) {
         this.renderActiveSessionCard();
-        if (this.projectorSessionId) this.updateProjectorLiveStats(this.projectorSessionId);
+        if (this.projectorSessionId) {
+          const active = window.attendanceStore.getSessionById(this.projectorSessionId);
+          if (active) this.renderProjectorQr(active);
+          this.updateProjectorLiveStats(this.projectorSessionId);
+        }
       }
     });
 
@@ -104,6 +108,9 @@ class TeacherController {
     }
     if (window.mapController) {
       window.mapController.renderTeacherMap(this.selectedCourseId);
+    }
+    if (window.app && typeof window.app.updateCloudSyncUI === 'function') {
+      window.app.updateCloudSyncUI();
     }
   }
 
@@ -300,13 +307,16 @@ class TeacherController {
     this.timerInterval = setInterval(updateTimer, 1000);
   }
 
-  handleStartSession() {
+  async handleStartSession() {
     const durSelect = document.getElementById('session-duration-select');
     const duration = durSelect ? parseInt(durSelect.value, 10) : 10;
+    if (window.cloudSync && typeof window.cloudSync.ensureConnected === 'function') {
+      await window.cloudSync.ensureConnected().catch(() => false);
+    }
     const session = window.attendanceStore.startSession(this.selectedCourseId, duration);
     if (session) {
       if (window.cloudSync && window.cloudSync.isConnected()) {
-        window.cloudSync.publishSession(session).catch((err) => {
+        await window.cloudSync.publishSession(session).catch((err) => {
           console.warn('Failed to publish session to Firebase:', err);
           if (window.app) window.app.showToast('Session started locally, but Cloud Sync publish failed. Check Firebase rules.', 'info');
         });
@@ -340,24 +350,26 @@ class TeacherController {
     this.projectorSessionId = sessionId;
     document.getElementById('projector-course-title').textContent = `${course ? course.code : ''}: ${course ? course.title : ''}`;
     document.getElementById('projector-pin-code').textContent = session.code;
-
-    // Render Canvas QR Code (includes signed session token so scanning works across devices even in Local Mode)
-    const qrCanvas = document.getElementById('projector-qr-canvas');
-    if (qrCanvas && window.QRCodeGenerator) {
-      const checkinUrl = window.attendanceStore.buildCheckinUrl
-        ? window.attendanceStore.buildCheckinUrl(session)
-        : `${window.location.origin}${window.location.pathname}?course=${session.courseId}&code=${session.code}`;
-      window.QRCodeGenerator.renderToCanvas(qrCanvas, checkinUrl, {
-        width: 260,
-        pixelSize: 8,
-        fgColor: '#0f172a',
-        bgColor: '#ffffff'
-      });
-    }
+    this.renderProjectorQr(session);
 
     overlay.classList.add('active');
     this.startCountdownTimer(session.expiresAt, 'projector-timer-countdown');
     this.updateProjectorLiveStats(sessionId);
+  }
+
+  renderProjectorQr(session) {
+    if (!session) return;
+    const qrCanvas = document.getElementById('projector-qr-canvas');
+    if (!qrCanvas || !window.QRCodeGenerator) return;
+    const checkinUrl = window.attendanceStore.buildCheckinUrl
+      ? window.attendanceStore.buildCheckinUrl(session)
+      : `${window.location.origin}${window.location.pathname}?course=${session.courseId}&code=${session.code}`;
+    window.QRCodeGenerator.renderToCanvas(qrCanvas, checkinUrl, {
+      width: 260,
+      pixelSize: 8,
+      fgColor: '#0f172a',
+      bgColor: '#ffffff'
+    });
   }
 
   closeProjectorOverlay() {
