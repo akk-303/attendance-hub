@@ -314,6 +314,8 @@
 
 .projector-qr-canvas {
   display: block;
+  max-width: 100%;
+  height: auto;
 }
 
 .projector-timer {
