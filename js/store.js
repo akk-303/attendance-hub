@@ -161,6 +161,9 @@ class AttendanceStore {
 
   broadcastChange() {
     window.dispatchEvent(new CustomEvent('attendance-store-updated'));
+    if (window.cloudSync && typeof window.cloudSync.broadcastLocalChange === 'function') {
+      window.cloudSync.broadcastLocalChange();
+    }
   }
 
   // --- Courses ---
@@ -187,9 +190,94 @@ class AttendanceStore {
     return newCourse;
   }
 
+  mergeCloudCourses(cloudList) {
+    if (!Array.isArray(cloudList) || cloudList.length === 0) return false;
+    const courses = this.getCourses();
+    const byId = new Map(courses.map(c => [c.id, c]));
+    let changed = false;
+
+    for (const raw of cloudList) {
+      if (!raw || !raw.id) continue;
+      const { updatedAt, ...clean } = raw;
+      const existing = byId.get(clean.id);
+      if (!existing) {
+        courses.push(clean);
+        byId.set(clean.id, clean);
+        changed = true;
+      } else {
+        const merged = { ...existing, ...clean };
+        if (JSON.stringify(existing) !== JSON.stringify(merged)) {
+          const idx = courses.findIndex(c => c.id === clean.id);
+          courses[idx] = merged;
+          byId.set(clean.id, merged);
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      localStorage.setItem(STORAGE_KEYS.COURSES, JSON.stringify(courses));
+      this.broadcastChange();
+    }
+    return changed;
+  }
+
   // --- Sessions ---
   getSessions() {
     return this._get(STORAGE_KEYS.SESSIONS);
+  }
+
+  getSessionById(sessionId) {
+    return this.getSessions().find(s => s.id === sessionId);
+  }
+
+  mergeCloudSessions(cloudList) {
+    if (!Array.isArray(cloudList) || cloudList.length === 0) return false;
+    const sessions = this.getSessions();
+    const records = this.getAttendance();
+    let changed = false;
+
+    for (const raw of cloudList) {
+      if (!raw || !raw.id) continue;
+      const { records: nestedRecords, updatedAt, ...cloudMeta } = raw;
+
+      // Merge session metadata
+      const idx = sessions.findIndex(s => s.id === cloudMeta.id);
+      if (idx === -1) {
+        sessions.unshift(cloudMeta);
+        changed = true;
+      } else {
+        const mergedMeta = { ...sessions[idx], ...cloudMeta };
+        if (JSON.stringify(sessions[idx]) !== JSON.stringify(mergedMeta)) {
+          sessions[idx] = mergedMeta;
+          changed = true;
+        }
+      }
+
+      // Merge nested attendance records
+      if (nestedRecords && typeof nestedRecords === 'object') {
+        const recValues = Object.values(nestedRecords);
+        for (const r of recValues) {
+          if (!r || !r.id) continue;
+          const { updatedAt: rUpd, ...cleanRec } = r;
+          const rIdx = records.findIndex(x => x.id === cleanRec.id);
+          if (rIdx === -1) {
+            records.unshift(cleanRec);
+            changed = true;
+          } else if (JSON.stringify(records[rIdx]) !== JSON.stringify({ ...records[rIdx], ...cleanRec })) {
+            records[rIdx] = { ...records[rIdx], ...cleanRec };
+            changed = true;
+          }
+        }
+      }
+    }
+
+    if (changed) {
+      localStorage.setItem(STORAGE_KEYS.SESSIONS, JSON.stringify(sessions));
+      localStorage.setItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify(records));
+      this.broadcastChange();
+    }
+    return changed;
   }
 
   getActiveSession(courseId) {
@@ -249,6 +337,21 @@ class AttendanceStore {
 
   getSessionAttendance(sessionId) {
     return this.getAttendance().filter(a => a.sessionId === sessionId);
+  }
+
+  upsertAttendanceRecord(record) {
+    if (!record || !record.id) return false;
+    const records = this.getAttendance();
+    const idx = records.findIndex(r => r.id === record.id || (r.sessionId === record.sessionId && r.studentId.toUpperCase() === String(record.studentId).toUpperCase()));
+    if (idx === -1) {
+      records.unshift(record);
+    } else {
+      const merged = { ...records[idx], ...record };
+      if (JSON.stringify(records[idx]) === JSON.stringify(merged)) return false;
+      records[idx] = merged;
+    }
+    this._set(STORAGE_KEYS.ATTENDANCE, records);
+    return true;
   }
 
   getStudentAttendance(studentId) {
@@ -329,9 +432,9 @@ class AttendanceStore {
     if (rec) {
       rec.status = newStatus;
       this._set(STORAGE_KEYS.ATTENDANCE, records);
-      return true;
+      return rec;
     }
-    return false;
+    return null;
   }
 
   // Analytics for a course
