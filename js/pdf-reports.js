@@ -135,6 +135,12 @@ class PDFReportManager {
 
   async exportCourseReport(courseId) {
     if (!window.attendanceStore) return false;
+    const user = window.authManager ? window.authManager.getCurrentUser() : null;
+    const targetCourse = window.attendanceStore.getCourseById(courseId);
+    if (user && targetCourse && window.attendanceStore.isCourseOwnedBy && !window.attendanceStore.isCourseOwnedBy(targetCourse, user)) {
+      if (window.app) window.app.showToast('You do not have permission to export this course.', 'error');
+      return false;
+    }
     const data = this._computeCourseReportData(courseId);
     const { course, analytics, records, totals } = data;
 
