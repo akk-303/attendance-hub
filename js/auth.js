@@ -18,7 +18,16 @@ class AuthManager {
   loadSession() {
     try {
       const stored = localStorage.getItem('attendance_current_user');
-      return stored ? JSON.parse(stored) : null;
+      if (!stored) return null;
+      const user = JSON.parse(stored);
+      if (user && (user.role === 'teacher' || user.role === 'admin') && user.email) {
+        const derived = this.deriveOwnerKey(user);
+        if (derived && user.ownerKey !== derived) {
+          user.ownerKey = derived;
+          localStorage.setItem('attendance_current_user', JSON.stringify(user));
+        }
+      }
+      return user;
     } catch (e) {
       return null;
     }
@@ -41,6 +50,14 @@ class AuthManager {
     return !!user && user.emailVerified !== false;
   }
 
+  deriveOwnerKey(user) {
+    if (!user) return null;
+    if (user.email && (user.role === 'teacher' || user.role === 'admin')) {
+      return String(user.email).trim().toLowerCase().replace(/[.#$\[\]\/@]/g, '_');
+    }
+    return user.ownerKey || user.id || null;
+  }
+
   _buildSessionUser(user) {
     return {
       id: user.id,
@@ -48,8 +65,36 @@ class AuthManager {
       name: user.name,
       role: user.role,
       studentId: user.studentId || null,
+      ownerKey: user.ownerKey || this.deriveOwnerKey(user),
       emailVerified: this.isUserVerified(user)
     };
+  }
+
+  getPasswordForUser(email) {
+    const normalized = String(email || '').trim().toLowerCase();
+    const user = this._loadUsers().find(u => u.email.toLowerCase() === normalized);
+    return user ? user.password : null;
+  }
+
+  updateSessionOwnerKey(ownerKey) {
+    if (!this.currentUser || !ownerKey) return;
+    this.currentUser.ownerKey = ownerKey;
+    localStorage.setItem('attendance_current_user', JSON.stringify(this.currentUser));
+    const users = this._loadUsers();
+    const idx = users.findIndex(u => u.id === this.currentUser.id || u.email.toLowerCase() === this.currentUser.email.toLowerCase());
+    if (idx !== -1) {
+      users[idx].ownerKey = ownerKey;
+      this._saveUsers(users);
+    }
+  }
+
+  // Keeps the deterministic ownerKey (sanitized email) authoritative for cloud paths
+  refreshOwnerKey() {
+    if (!this.currentUser) return;
+    const derived = this.deriveOwnerKey(this.currentUser);
+    if (derived && this.currentUser.ownerKey !== derived) {
+      this.updateSessionOwnerKey(derived);
+    }
   }
 
   generateVerificationCode() {
@@ -71,6 +116,14 @@ class AuthManager {
 
   isTeacher() {
     return this.currentUser && this.currentUser.role === 'teacher';
+  }
+
+  isAdmin() {
+    return this.currentUser && this.currentUser.role === 'admin';
+  }
+
+  isStaff() {
+    return this.isTeacher() || this.isAdmin();
   }
 
   isStudent() {
@@ -126,6 +179,7 @@ class AuthManager {
       return { success: false, message: 'An account with this email already exists.' };
     }
 
+    const safeRole = (role === 'teacher' || role === 'student') ? role : 'student';
     const now = Date.now();
     const code = this.generateVerificationCode();
     const newUser = {
@@ -133,8 +187,8 @@ class AuthManager {
       name: trimmedName,
       email: normalizedEmail,
       password: password,
-      role: role || 'student',
-      studentId: role === 'student'
+      role: safeRole,
+      studentId: safeRole === 'student'
         ? (studentId ? studentId.trim().toUpperCase() : 'STU-' + Math.floor(1000 + Math.random() * 9000))
         : null,
       emailVerified: false,
@@ -314,13 +368,24 @@ class AuthManager {
     return this.login('teacher@univ.edu', 'demo123');
   }
 
+  loginAsDemoTeacher2() {
+    return this.login('marcus@univ.edu', 'demo123');
+  }
+
   loginAsDemoStudent() {
     return this.login('alex@student.edu', 'demo123');
+  }
+
+  loginAsDemoAdmin() {
+    return this.login('admin@univ.edu', 'demo123');
   }
 
   logout() {
     this.currentUser = null;
     localStorage.removeItem('attendance_current_user');
+    if (window.cloudSync && typeof window.cloudSync.signOutFirebaseAuth === 'function') {
+      window.cloudSync.signOutFirebaseAuth().catch(() => {});
+    }
     this.broadcastAuthChange();
   }
 
