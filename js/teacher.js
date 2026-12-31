@@ -13,17 +13,62 @@ class TeacherController {
     this.initListeners();
   }
 
+  getCurrentUser() {
+    return (window.authManager && typeof window.authManager.getCurrentUser === 'function')
+      ? window.authManager.getCurrentUser()
+      : null;
+  }
+
+  isStaffUser() {
+    return !!(window.authManager && (window.authManager.isStaff ? window.authManager.isStaff() : window.authManager.isTeacher()));
+  }
+
+  getScopedCourses() {
+    const user = this.getCurrentUser();
+    if (!user) return [];
+    if (window.attendanceStore && typeof window.attendanceStore.getCoursesForUser === 'function') {
+      return window.attendanceStore.getCoursesForUser(user);
+    }
+    return window.attendanceStore.getCourses();
+  }
+
+  getScopedSessions() {
+    const user = this.getCurrentUser();
+    if (!user) return [];
+    if (window.attendanceStore && typeof window.attendanceStore.getSessionsForUser === 'function') {
+      return window.attendanceStore.getSessionsForUser(user);
+    }
+    return window.attendanceStore.getSessions();
+  }
+
+  getScopedAttendance() {
+    const user = this.getCurrentUser();
+    if (!user) return [];
+    if (window.attendanceStore && typeof window.attendanceStore.getAttendanceForUser === 'function') {
+      return window.attendanceStore.getAttendanceForUser(user);
+    }
+    return window.attendanceStore.getAttendance();
+  }
+
+  canManageCourse(courseId) {
+    const user = this.getCurrentUser();
+    const course = window.attendanceStore.getCourseById(courseId);
+    if (!user || !course) return false;
+    if (window.attendanceStore.isAdminUser(user)) return true;
+    return window.attendanceStore.isCourseOwnedBy(course, user);
+  }
+
   initListeners() {
     // Listen for storage/data updates
     window.addEventListener('attendance-store-updated', () => {
-      if (window.authManager && window.authManager.isTeacher()) {
+      if (this.isStaffUser()) {
         this.onStoreUpdated();
       }
     });
 
     // Listen for cloud sync status updates
     window.addEventListener('cloud-sync-status-changed', () => {
-      if (window.authManager && window.authManager.isTeacher()) {
+      if (this.isStaffUser()) {
         this.renderActiveSessionCard();
         if (this.projectorSessionId) {
           const active = window.attendanceStore.getSessionById(this.projectorSessionId);
@@ -83,7 +128,11 @@ class TeacherController {
   }
 
   init() {
-    const courses = window.attendanceStore.getCourses();
+    const user = this.getCurrentUser();
+    if (user && user.role === 'teacher' && window.attendanceStore.claimUnownedCoursesForTeacher) {
+      window.attendanceStore.claimUnownedCoursesForTeacher(user);
+    }
+    const courses = this.getScopedCourses();
     if (courses.length === 0) {
       this.selectedCourseId = null;
     } else if (!this.selectedCourseId || !courses.some(c => c.id === this.selectedCourseId)) {
@@ -115,13 +164,15 @@ class TeacherController {
   }
 
   renderStats() {
-    const courses = window.attendanceStore.getCourses();
-    const activeSessions = window.attendanceStore.getSessions().filter(s => {
-      return s.isActive && new Date(s.expiresAt).getTime() > Date.now();
+    const user = this.getCurrentUser();
+    const courses = this.getScopedCourses();
+    const scopedCourseIds = new Set(courses.map(c => c.id));
+    const activeSessions = this.getScopedSessions().filter(s => {
+      return s.isActive && new Date(s.expiresAt).getTime() > Date.now() && (!user || window.attendanceStore.isAdminUser(user) || scopedCourseIds.has(s.courseId));
     });
 
     const todayStr = new Date().toISOString().split('T')[0];
-    const todayRecords = window.attendanceStore.getAttendance().filter(a => a.date === todayStr);
+    const todayRecords = this.getScopedAttendance().filter(a => a.date === todayStr);
 
     // Count students with low attendance across current course
     const analytics = this.selectedCourseId ? window.attendanceStore.getCourseAnalytics(this.selectedCourseId) : null;
@@ -142,7 +193,9 @@ class TeacherController {
     const selector = document.getElementById('teacher-course-select');
     if (!selector) return;
 
-    const courses = window.attendanceStore.getCourses();
+    const user = this.getCurrentUser();
+    const isAdmin = !!(window.attendanceStore.isAdminUser && window.attendanceStore.isAdminUser(user));
+    const courses = this.getScopedCourses();
     selector.innerHTML = '';
 
     if (courses.length === 0) {
@@ -157,7 +210,8 @@ class TeacherController {
       courses.forEach(c => {
         const opt = document.createElement('option');
         opt.value = c.id;
-        opt.textContent = `${c.code}: ${c.title}`;
+        const ownerLabel = isAdmin && c.instructor ? ` (${c.instructor})` : '';
+        opt.textContent = `${c.code}: ${c.title}${ownerLabel}`;
         if (c.id === this.selectedCourseId) opt.selected = true;
         selector.appendChild(opt);
       });
@@ -310,6 +364,10 @@ class TeacherController {
   async handleStartSession() {
     const durSelect = document.getElementById('session-duration-select');
     const duration = durSelect ? parseInt(durSelect.value, 10) : 10;
+    if (!this.selectedCourseId || !this.canManageCourse(this.selectedCourseId)) {
+      window.app.showToast('You do not have permission to manage this course.', 'error');
+      return;
+    }
     if (window.cloudSync && typeof window.cloudSync.ensureConnected === 'function') {
       await window.cloudSync.ensureConnected().catch(() => false);
     }
@@ -318,7 +376,7 @@ class TeacherController {
       if (window.cloudSync && window.cloudSync.isConnected()) {
         await window.cloudSync.publishSession(session).catch((err) => {
           console.warn('Failed to publish session to Firebase:', err);
-          if (window.app) window.app.showToast('Session started locally, but Cloud Sync publish failed. Check Firebase rules.', 'info');
+          if (window.app) window.app.showToast('Session started locally, but Cloud Sync publish failed. Check Firebase rules/Auth.', 'info');
         });
       }
       window.app.showToast(`Attendance Session started! Code: ${session.code}`, 'success');
@@ -329,6 +387,11 @@ class TeacherController {
   }
 
   handleCloseSession(sessionId) {
+    const session = window.attendanceStore.getSessionById(sessionId);
+    if (session && !this.canManageCourse(session.courseId)) {
+      window.app.showToast('You do not have permission to manage this session.', 'error');
+      return;
+    }
     window.attendanceStore.closeSession(sessionId);
     if (window.cloudSync && window.cloudSync.isConnected()) {
       window.cloudSync.closeSession(sessionId).catch(() => {});
@@ -342,6 +405,10 @@ class TeacherController {
   openProjectorOverlay(sessionId) {
     const session = window.attendanceStore.getSessions().find(s => s.id === sessionId);
     if (!session) return;
+    if (!this.canManageCourse(session.courseId)) {
+      window.app.showToast('You do not have permission to open this session.', 'error');
+      return;
+    }
     const course = window.attendanceStore.getCourseById(session.courseId);
 
     const overlay = document.getElementById('projector-modal');
@@ -468,6 +535,12 @@ class TeacherController {
   }
 
   handleOverrideStatus(recordId, newStatus) {
+    const records = window.attendanceStore.getAttendance();
+    const rec = records.find(r => r.id === recordId);
+    if (!rec || !this.canManageCourse(rec.courseId)) {
+      window.app.showToast('You do not have permission to modify this record.', 'error');
+      return;
+    }
     const updated = window.attendanceStore.updateAttendanceStatus(recordId, newStatus);
     if (updated && window.cloudSync && window.cloudSync.isConnected()) {
       window.cloudSync.syncRecordUpsert(updated).catch(() => {});
@@ -484,6 +557,16 @@ class TeacherController {
         <tr>
           <td colspan="5" style="text-align: center; padding: 2rem; color: var(--text-muted);">
             Create or select a course to view attendance analytics.
+          </td>
+        </tr>
+      `;
+      return;
+    }
+    if (!this.canManageCourse(this.selectedCourseId)) {
+      tbody.innerHTML = `
+        <tr>
+          <td colspan="5" style="text-align: center; padding: 2rem; color: var(--text-muted);">
+            You do not have access to this course.
           </td>
         </tr>
       `;
@@ -525,6 +608,10 @@ class TeacherController {
   }
 
   handleExportCSV() {
+    if (!this.selectedCourseId || !this.canManageCourse(this.selectedCourseId)) {
+      window.app.showToast('You do not have permission to export this course.', 'error');
+      return;
+    }
     const success = window.attendanceStore.exportCSV(this.selectedCourseId);
     if (success) {
       window.app.showToast('Attendance report exported to CSV.', 'success');
@@ -534,11 +621,19 @@ class TeacherController {
   }
 
   async handleExportPDF() {
+    if (!this.selectedCourseId || !this.canManageCourse(this.selectedCourseId)) {
+      window.app.showToast('You do not have permission to export this course.', 'error');
+      return;
+    }
     if (!window.pdfReports) return;
     await window.pdfReports.exportCourseReport(this.selectedCourseId);
   }
 
   async handleSendLowAttendanceAlerts() {
+    if (!this.selectedCourseId || !this.canManageCourse(this.selectedCourseId)) {
+      window.app.showToast('You do not have permission to send alerts for this course.', 'error');
+      return;
+    }
     if (!window.notificationManager) return;
     await window.notificationManager.sendLowAttendanceAlerts(this.selectedCourseId);
   }
@@ -547,6 +642,10 @@ class TeacherController {
     const courseId = this.selectedCourseId;
     if (!courseId) {
       window.app.showToast('Select a course to delete.', 'info');
+      return;
+    }
+    if (!this.canManageCourse(courseId)) {
+      window.app.showToast('You do not have permission to delete this course.', 'error');
       return;
     }
     const summary = window.attendanceStore.getCourseDeleteSummary(courseId);
@@ -578,6 +677,11 @@ class TeacherController {
       window.app.closeModal('delete-course-modal');
       return;
     }
+    if (!this.canManageCourse(courseId)) {
+      window.app.showToast('You do not have permission to delete this course.', 'error');
+      window.app.closeModal('delete-course-modal');
+      return;
+    }
 
     const result = window.attendanceStore.deleteCourse(courseId);
     if (!result) {
@@ -599,7 +703,7 @@ class TeacherController {
       this.closeProjectorOverlay();
     }
 
-    const remaining = window.attendanceStore.getCourses();
+    const remaining = this.getScopedCourses();
     this.selectedCourseId = remaining.length > 0 ? remaining[0].id : null;
     window.app.closeModal('delete-course-modal');
     window.app.showToast(
@@ -624,11 +728,16 @@ class TeacherController {
       return;
     }
 
+    const user = this.getCurrentUser();
     const course = window.attendanceStore.createCourse({
       code,
       title,
       schedule,
       room,
+      instructor: user ? user.name : 'Instructor',
+      teacherId: user ? user.id : undefined,
+      teacherEmail: user ? user.email : undefined,
+      ownerKey: user ? (user.ownerKey || user.id) : undefined,
       latitude: latRaw ? parseFloat(latRaw) : 40.7128,
       longitude: lngRaw ? parseFloat(lngRaw) : -74.0060,
       geofenceRadius: radRaw ? (parseInt(radRaw, 10) || 75) : 75
