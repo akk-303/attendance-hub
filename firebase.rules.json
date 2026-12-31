@@ -1,9 +1,66 @@
 {
   "rules": {
     "attendanceHub": {
+      "v2": {
+        "users": {
+          "$uid": {
+            ".read": "auth != null && (auth.uid === $uid || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')",
+            ".write": "auth != null && (auth.token.email === 'admin@univ.edu' || (auth.uid === $uid && (!data.exists() && (newData.child('role').val() === 'teacher' || newData.child('role').val() === 'student' || (newData.child('role').val() === 'admin' && auth.token.email === 'admin@univ.edu')) || (data.exists() && newData.child('role').val() === data.child('role').val()))))"
+          }
+        },
+        "ownerIndex": {
+          ".read": "auth != null && (auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')",
+          "$ownerKey": {
+            ".write": "auth != null && ((!data.exists() && newData.child('email').val() === auth.token.email) || (data.exists() && data.child('email').val() === auth.token.email) || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')"
+          }
+        },
+        "owners": {
+          "$ownerKey": {
+            ".read": "auth != null && (root.child('attendanceHub/v2/owners').child($ownerKey).child('email').val() === auth.token.email || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')",
+            ".write": "auth != null && ((!data.exists() && newData.child('email').val() === auth.token.email) || (data.exists() && data.child('email').val() === auth.token.email) || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')",
+            "courses": {
+              "$courseId": {
+                ".read": "auth != null && root.child('attendanceHub/v2/enrollments').child(auth.uid).child($courseId).exists()"
+              }
+            },
+            "sessions": {
+              "$sessionId": {
+                "records": {
+                  "$studentKey": {
+                    ".read": "auth != null && (!data.exists() || data.child('authUid').val() === auth.uid || data.child('studentId').val() === root.child('attendanceHub/v2/users').child(auth.uid).child('studentId').val())",
+                    ".write": "auth != null && !data.exists() && newData.child('authUid').val() === auth.uid && newData.child('sessionId').val() === $sessionId && root.child('attendanceHub/v2/owners').child($ownerKey).child('sessions').child($sessionId).child('isActive').val() === true && newData.child('courseId').val() === root.child('attendanceHub/v2/owners').child($ownerKey).child('sessions').child($sessionId).child('courseId').val()"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "activeCodes": {
+          "$code": {
+            ".read": "auth != null",
+            ".write": "auth != null && ((newData.exists() && root.child('attendanceHub/v2/owners').child(newData.child('ownerKey').val()).child('email').val() === auth.token.email) || (data.exists() && root.child('attendanceHub/v2/owners').child(data.child('ownerKey').val()).child('email').val() === auth.token.email) || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')"
+          }
+        },
+        "enrollments": {
+          "$uid": {
+            ".read": "auth != null && (auth.uid === $uid || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')",
+            ".write": "auth != null && (auth.uid === $uid || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')"
+          }
+        },
+        "studentHistory": {
+          "$uid": {
+            ".read": "auth != null && (auth.uid === $uid || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')",
+            ".write": "auth != null && (auth.uid === $uid || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')"
+          }
+        },
+        "meta": {
+          ".read": "auth != null",
+          ".write": "auth != null"
+        }
+      },
       "v1": {
-        ".read": true,
-        ".write": true
+        ".read": "auth != null && (auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'teacher' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')",
+        ".write": false
       }
     }
   }
