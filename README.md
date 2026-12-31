@@ -11,14 +11,18 @@ A gorgeous, fast, and intuitive student attendance web application built with **
 - **One-Submission Lock:** Duplicate Student IDs/Roll Numbers are automatically rejected within the same session.
 - **Configurable Expiry:** Sessions automatically expire after 5, 10, 15, or 30 minutes.
 
-### 👨‍🏫 Instructor / Teacher Dashboard
+### 👨‍🏫 Instructor / Teacher Dashboard (Isolated per Teacher)
+- **Per-Teacher Isolation:** Each course stores `teacherId`, `teacherEmail`, and deterministic `ownerKey` (sanitized email). Sessions and attendance records inherit this owner and are isolated under `attendanceHub/v2/owners/{ownerKey}`.
+- **Scoped Dashboard:** Each teacher only sees their own courses, live sessions, rosters, analytics charts, maps, exports (CSV/PDF), low-attendance alerts, and notifications. Manual overrides/deletes are blocked for other teachers' courses.
+- **Admin Role:** Admin accounts (e.g. `admin@univ.edu`) can view and manage all teachers, courses, sessions, and attendance records across the institution.
 - **Course Management:** Create, switch, and **delete unnecessary courses** (with cascading cleanup of sessions & attendance records and cloud sync).
 - **Interactive Projector Mode:** Fullscreen mode displaying a giant PIN, scannable QR code, and countdown timer.
 - **Live Attendance Roster:** Real-time updates as students submit attendance, with manual override controls (`Present`, `Late`, `Excused`, `Absent`).
 - **Course Attendance Analytics:** Track overall attendance rates, highlight students below `<75%` with warning badges.
-- **1-Click Export:** Download clean CSV reports formatted for Excel and Google Sheets.
+- **1-Click Export:** Download clean CSV and PDF reports.
 
 ### 👩‍🎓 Student Portal (Dual-Mode)
+- **Enrolled Courses Only:** Students only see courses they are enrolled in (seeded for demo student; auto-enrolled when checking in via QR/PIN).
 - **Personalized Student Dashboard:**
   - Enter the 4-digit PIN or scan the QR code via webcam/mobile camera.
   - Celebratory **Confetti Particle Animation** upon successful attendance check-in.
@@ -35,24 +39,16 @@ A gorgeous, fast, and intuitive student attendance web application built with **
 - **Preloaded Demo Accounts & Data:** Ready to test immediately.
 - **Email Verification After Registration:** New accounts must verify their email with a 6-digit code (15-minute expiry, 30-second resend cooldown) before signing in. Sends via EmailJS when configured, or displays an auto-fillable demo code in local mode.
 
-### ☁️ Cloud Sync (Firebase Realtime Database)
-- **Pre-Configured & Ready:** Firebase Realtime Database is configured in `js/firebase-config.js` (`attendance-hub-37c07`), so every teacher and student device automatically connects on page load.
-- **Cross-Device Live Roster:** Teacher starts a session → students scan the QR or enter the 4-digit PIN on their phones → attendance writes directly to Firebase → the teacher's Live Roster, Projector Mode feed, and analytics update in real time automatically.
-- **Offline-First with Fallback:** If offline or unreachable, the app continues working locally via `localStorage` (plus instant same-browser multi-tab sync via `BroadcastChannel`).
-- **In-App Override:** Click the **Cloud Sync** button in the navigation bar to view status, paste a different Firebase config, copy a Student Sync Link, push local data, or copy the database rules.
-- **Required Realtime Database Rules:**
-```json
-{
-  "rules": {
-    "attendanceHub": {
-      "v1": {
-        ".read": true,
-        ".write": true
-      }
-    }
-  }
-}
-```
+### ☁️ Cloud Sync (Firebase Auth + Isolated Realtime Database)
+- **Firebase Authentication Required:** Teachers and students sign in to Firebase Auth (Email/Password); Fast Guest Check-in uses Firebase Anonymous Auth. Enable both providers in Firebase Console → Authentication → Sign-in method.
+- **Per-Teacher Isolation (`attendanceHub/v2`):**
+  - `owners/{ownerKey}` (email-based key): owner node with email, `courses/{id}`, `sessions/{id}/records/{studentId}`. Database rules verify the signed-in token's email matches the owner node email (or admin).
+  - `activeCodes/{code}`: public-to-authenticated metadata lookup for PIN/QR check-in (no attendance records).
+  - `enrollments/{uid}/{courseId}`: students only read enrolled courses; auto-enrolled on check-in.
+  - `studentHistory/{uid}`: personal attendance history mirror.
+  - `ownerIndex/{ownerKey}`: admin-only index of all teachers' spaces.
+- **Legacy Migration:** When a teacher logs in, matching `attendanceHub/v1` courses/sessions are automatically migrated to their isolated v2 owner subtree.
+- **In-App Rules Viewer:** Click **Cloud Sync** in the navbar to view status and copy the complete v2 rules from `firebase.rules.json`.
 - **QR URL Auto-Check-In:** Scanning the projector QR with a phone camera opens the app with `?course=...&code=...` prefilled and opens Fast Guest Check-in automatically if not signed in.
 
 ### 🚀 Phase 3 Enhanced Features
@@ -76,14 +72,16 @@ Because this is a standalone web application, **no server or package installatio
 
 ## 🔑 Pre-Configured Demo Accounts
 
-For instant testing, click the **Demo Teacher** or **Demo Student** buttons on the login screen, or use these credentials:
+For instant testing, click **Demo Teacher**, **Demo Student**, or **Demo Admin** on the login screen, or use these credentials:
 
 | Role | Email | Password | Details |
 | :--- | :--- | :--- | :--- |
-| **Teacher** | `teacher@univ.edu` | `demo123` | Dr. Sarah Jenkins (3 Courses, Live Roster, Analytics) |
-| **Student** | `alex@student.edu` | `demo123` | Alex Rivera (ID: `STU-2024-042`) |
+| **Teacher 1** | `teacher@univ.edu` | `demo123` | Dr. Sarah Jenkins — owns CS101 & ENG204 (`teacher_univ_edu`) |
+| **Teacher 2** | `marcus@univ.edu` | `demo123` | Prof. Marcus Vance — owns MTH201 (`marcus_univ_edu`) |
+| **Student** | `alex@student.edu` | `demo123` | Alex Rivera (ID: `STU-2024-042`) — enrolled in CS101 & ENG204 |
+| **Admin** | `admin@univ.edu` | `demo123` | System Administrator — views all teachers' data |
 
-*(You can also create brand-new accounts with any email and password via the "Create Account" tab).*
+> **Admin bootstrap for Firebase:** Update `admin@univ.edu` in `firebase.rules.json` to your production admin email, or set `role: "admin"` on the admin user's profile node in Firebase Realtime Database console.
 
 ---
 
@@ -92,6 +90,7 @@ For instant testing, click the **Demo Teacher** or **Demo Student** buttons on t
 ```
 Attendance_app/
 ├── index.html              # Core application interface & modals
+├── firebase.rules.json     # Isolated v2 Realtime Database security rules
 ├── README.md               # User guide & documentation
 ├── css/
 │   ├── styles.css          # Glassmorphism design system & dark/light theme variables
