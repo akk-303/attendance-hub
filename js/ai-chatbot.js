@@ -336,7 +336,14 @@ class AIChatbotController {
 
     if (/\bdemo\b|\blogin\b|\bcredential|\baccount|\bpassword\b/.test(q)) {
       return {
-        text: "**Demo Credentials:**\n- **Teacher:** `teacher@univ.edu` / `demo123` (Dr. Sarah Jenkins)\n- **Student:** `alex@student.edu` / `demo123` (Alex Rivera — `STU-2024-042`)\n\nYou can also click **Demo Teacher** or **Demo Student** on the login screen, create a new account (with email verification), or use **Guest Check-in** without an account."
+        text: "**Demo Credentials:**\n- **Teacher 1:** `teacher@univ.edu` / `demo123` (Dr. Sarah Jenkins — CS101, ENG204)\n- **Teacher 2:** `marcus@univ.edu` / `demo123` (Prof. Marcus Vance — MTH201)\n- **Student:** `alex@student.edu` / `demo123` (Alex Rivera — `STU-2024-042`)\n- **Admin:** `admin@univ.edu` / `demo123` (views all teachers' data)\n\nEach teacher only sees their own courses and attendance; students only see enrolled courses."
+      };
+    }
+
+    if (/\b(isolat|other\s+teacher|owner|admin\s+role|permission)\b/.test(q)) {
+      return {
+        text: "**Privacy & Role Isolation:**\n- Every course stores `teacherId`, `teacherEmail`, and `ownerKey` (sanitized email).\n- Firebase Realtime Database stores each teacher's courses, sessions, and attendance under `/attendanceHub/v2/owners/{ownerKey}` with Auth-backed rules.\n- Teachers only see and manage their own courses, rosters, analytics, exports, and alerts.\n- **Admin** (`admin@univ.edu`) can view and manage all teachers' data.\n- **Students** only see enrolled courses (auto-enrolled on check-in).",
+        suggestions: ['Demo credentials', 'Connect Firebase', 'Classroom map']
       };
     }
 
