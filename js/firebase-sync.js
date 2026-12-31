@@ -92,6 +92,8 @@ class CloudSyncManager {
     this.lastError = null;
     this.lastAuthError = null;
     this.authDisabled = false;
+    this.authSetupRequired = false;
+    this.legacyMode = false;
     this.unsubs = [];
     this.ownerSubs = new Map();
     this.activeSubKey = null;
@@ -347,7 +349,10 @@ class CloudSyncManager {
       message: this.statusMessage,
       configured: this.isConfigured(),
       connected: this.isConnected(),
-      error: this.lastError || this.lastAuthError,
+      legacyMode: !!this.legacyMode,
+      authSetupRequired: !!this.authSetupRequired,
+      error: this.lastError || null,
+      authWarning: this.lastAuthError || null,
       projectId: this.config ? this.config.projectId : null,
       databaseURL: this.config ? this.config.databaseURL : null,
       firebaseUid: this.getFirebaseUid()
@@ -486,11 +491,14 @@ class CloudSyncManager {
 
         const localUser = this.getCurrentLocalUser();
         if (auth && localUser && !this.fbUser) {
-          await this.ensureFirebaseAuth().catch((err) => {
+          const ok = await this.ensureFirebaseAuth().catch((err) => {
             this.lastAuthError = err && err.message ? err.message : 'Firebase Auth failed';
-            this.setStatus('error', `Cloud Auth error: ${this.lastAuthError}`);
-            console.warn('Firebase Auth sign-in on connect failed:', this.lastAuthError);
+            return false;
           });
+          if (!ok) {
+            this.authSetupRequired = true;
+            await this.enableLegacyFallback(localUser);
+          }
         } else if (localUser && this.fbUser) {
           await this.onFirebaseAuthReady(this.fbUser).catch(() => {});
         } else if (!auth || !authMod) {
@@ -548,6 +556,58 @@ class CloudSyncManager {
     return false;
   }
 
+  _isAuthConfigError(err) {
+    const code = String(err && (err.code || err.message) || '').toLowerCase();
+    return code.includes('configuration_not_found') ||
+      code.includes('configuration-not-found') ||
+      code.includes('operation-not-allowed') ||
+      code.includes('admin-restricted-operation') ||
+      code.includes('auth/operation-not-allowed');
+  }
+
+  async enableLegacyFallback(localUser) {
+    this.legacyMode = true;
+    this.authSetupRequired = true;
+    this.lastAuthError = 'Enable Email/Password and Anonymous sign-in in Firebase Console → Authentication to unlock isolated v2 sync. Using legacy Cloud Sync until then.';
+    try {
+      this.setStatus('connected', 'Cloud Sync (Legacy Mode — Auth setup needed)');
+    } catch (e) {}
+    if (window.app && window.app.showToast && !this._warnedAuthSetup) {
+      this._warnedAuthSetup = true;
+      window.app.showToast('Cloud Sync running in Legacy Mode: enable Email/Password + Anonymous Auth in Firebase Console.', 'info');
+    }
+    if (this.sdk && this.db) {
+      this.subscribeLegacyFallback();
+      if (localUser && (localUser.role === 'teacher' || localUser.role === 'admin')) {
+        this.pushLocalDataToCloud().catch(() => {});
+      }
+    }
+  }
+
+  subscribeLegacyFallback() {
+    if (!this.sdk || !this.db) return;
+    if (this.activeSubKey === '__legacy__') return;
+    this.cleanupSubscriptions();
+    this.activeSubKey = '__legacy__';
+
+    const coursesRef = this.sdk.ref(this.db, `${CLOUD_LEGACY_ROOT}/courses`);
+    this.unsubs.push(this.sdk.onValue(coursesRef, (snap) => {
+      const list = Object.values((snap && snap.val && snap.val()) || {});
+      if (list.length === 0) return;
+      if (window.attendanceStore) {
+        window.attendanceStore.mergeCloudCourses(list, { prune: true });
+      }
+    }, (err) => console.warn('Legacy courses listener:', err)));
+
+    const sessionsRef = this.sdk.ref(this.db, `${CLOUD_LEGACY_ROOT}/sessions`);
+    this.unsubs.push(this.sdk.onValue(sessionsRef, (snap) => {
+      const list = Object.values((snap && snap.val && snap.val()) || {});
+      if (list.length && window.attendanceStore) {
+        window.attendanceStore.mergeCloudSessions(list);
+      }
+    }, (err) => console.warn('Legacy sessions listener:', err)));
+  }
+
   // --- Firebase Authentication ---
   async ensureFirebaseAuth() {
     if (!this.auth || !this.sdk || !this.sdk.authMod) return true;
@@ -567,6 +627,11 @@ class CloudSyncManager {
       try {
         cred = await authMod.signInWithEmailAndPassword(this.auth, user.email, password);
       } catch (err) {
+        if (this._isAuthConfigError(err)) {
+          this.authSetupRequired = true;
+          this.lastAuthError = 'Firebase Email/Password sign-in is disabled. Enable it in Firebase Console → Authentication → Sign-in method.';
+          throw err;
+        }
         const code = String(err && err.code || '');
         const msg = String(err && err.message || '');
         const canCreate = code.includes('user-not-found') || code.includes('invalid-credential') || code.includes('wrong-password') || msg.includes('INVALID_LOGIN_CREDENTIALS');
@@ -574,7 +639,12 @@ class CloudSyncManager {
           try {
             cred = await authMod.createUserWithEmailAndPassword(this.auth, user.email, password);
           } catch (err2) {
-            this.lastAuthError = err2 && err2.message ? err2.message : 'Firebase Auth registration failed';
+            if (this._isAuthConfigError(err2)) {
+              this.authSetupRequired = true;
+              this.lastAuthError = 'Firebase Email/Password sign-in is disabled. Enable it in Firebase Console → Authentication → Sign-in method.';
+            } else {
+              this.lastAuthError = err2 && err2.message ? err2.message : 'Firebase Auth registration failed';
+            }
             throw err2;
           }
         } else {
@@ -584,6 +654,8 @@ class CloudSyncManager {
       }
       if (cred && cred.user) {
         this.fbUser = cred.user;
+        this.authSetupRequired = false;
+        this.legacyMode = false;
         if (window.authManager && typeof window.authManager.refreshOwnerKey === 'function') {
           window.authManager.refreshOwnerKey();
         }
@@ -607,7 +679,13 @@ class CloudSyncManager {
         return true;
       }
     } catch (err) {
-      this.lastAuthError = err && err.message ? err.message : 'Anonymous Auth failed';
+      if (this._isAuthConfigError(err)) {
+        this.authSetupRequired = true;
+        this.legacyMode = true;
+        this.lastAuthError = 'Anonymous Auth is disabled. Enable Anonymous sign-in in Firebase Console → Authentication.';
+      } else {
+        this.lastAuthError = err && err.message ? err.message : 'Anonymous Auth failed';
+      }
       console.warn('Guest anonymous auth failed:', this.lastAuthError);
     }
     return false;
@@ -637,7 +715,8 @@ class CloudSyncManager {
       }
       await this.ensureFirebaseAuth().catch((err) => {
         this.lastAuthError = err && err.message ? err.message : 'Firebase Auth failed';
-        this.setStatus('error', `Cloud Auth error: ${this.lastAuthError}`);
+        this.authSetupRequired = true;
+        this.enableLegacyFallback(localUser).catch(() => {});
       });
     } else {
       await this.onFirebaseAuthReady(this.fbUser || { uid: localUser.ownerKey || localUser.id, email: localUser.email });
@@ -1004,10 +1083,18 @@ class CloudSyncManager {
 
   async ensureConnected() {
     if (this.isConnected()) {
-      if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser) {
+      if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser && !this.legacyMode) {
         const localUser = this.getCurrentLocalUser();
-        if (localUser) await this.ensureFirebaseAuth().catch(() => false);
-        else await this.ensureFirebaseGuestAuth().catch(() => false);
+        let ok = false;
+        try {
+          if (localUser) ok = await this.ensureFirebaseAuth();
+          else ok = await this.ensureFirebaseGuestAuth();
+        } catch (err) {
+          ok = false;
+        }
+        if (!ok) {
+          await this.enableLegacyFallback(localUser);
+        }
       }
       return true;
     }
@@ -1020,8 +1107,14 @@ class CloudSyncManager {
   }
 
   refreshTeacherSubscriptions() {
-    if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser) {
-      this.ensureFirebaseAuth().catch(() => {});
+    if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser && !this.legacyMode) {
+      this.ensureFirebaseAuth().catch(() => {
+        this.enableLegacyFallback(this.getCurrentLocalUser()).catch(() => {});
+      });
+      return;
+    }
+    if (this.legacyMode) {
+      this.subscribeLegacyFallback();
       return;
     }
     if (this.isConnected()) {
@@ -1040,11 +1133,23 @@ class CloudSyncManager {
     if (!course) return false;
     if (!this.isConnected()) return false;
     if (this._authPromise) await this._authPromise.catch(() => {});
-    if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser) {
+    if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser && !this.legacyMode) {
       const ok = await this.ensureFirebaseAuth().catch(() => false);
-      if (!ok) throw new Error('Firebase sign-in required to publish course.');
+      if (!ok) {
+        await this.enableLegacyFallback(this.getCurrentLocalUser());
+      }
     }
     const currentUser = this.getCurrentLocalUser();
+    if (this.legacyMode) {
+      const key = this.sanitizeKey(course.id);
+      await this.sdk.set(this.sdk.ref(this.db, `${CLOUD_LEGACY_ROOT}/courses/${key}`), {
+        ...course,
+        teacherId: course.teacherId || (currentUser ? currentUser.id : null),
+        teacherEmail: course.teacherEmail || (currentUser ? currentUser.email : ''),
+        updatedAt: Date.now()
+      });
+      return true;
+    }
     const uid = this.getFirebaseUid();
     const ownerKey = this.resolveCloudOwnerKey({ course });
     if (currentUser && (currentUser.role === 'teacher' || currentUser.role === 'admin') && ownerKey === uid) {
@@ -1065,8 +1170,16 @@ class CloudSyncManager {
 
   async deleteCourse(courseId, sessionIds = []) {
     if (!this.isConnected() || !courseId) return false;
-    if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser) await this.ensureFirebaseAuth().catch(() => {});
+    if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser && !this.legacyMode) await this.ensureFirebaseAuth().catch(() => {});
     const course = window.attendanceStore ? window.attendanceStore.getCourseById(courseId) : null;
+    if (this.legacyMode) {
+      await this.sdk.remove(this.sdk.ref(this.db, `${CLOUD_LEGACY_ROOT}/courses/${this.sanitizeKey(courseId)}`));
+      for (const sid of sessionIds) {
+        if (!sid) continue;
+        await this.sdk.remove(this.sdk.ref(this.db, `${CLOUD_LEGACY_ROOT}/sessions/${this.sanitizeKey(sid)}`));
+      }
+      return true;
+    }
     const ownerKey = this.resolveCloudOwnerKey({ course });
     const key = this.sanitizeKey(ownerKey);
     const courseKey = this.sanitizeKey(courseId);
@@ -1085,12 +1198,31 @@ class CloudSyncManager {
 
   async publishSession(session) {
     if (!this.isConnected() || !session) return false;
-    if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser) {
+    if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser && !this.legacyMode) {
       const ok = await this.ensureFirebaseAuth().catch(() => false);
-      if (!ok) throw new Error('Firebase sign-in required to publish session.');
+      if (!ok) await this.enableLegacyFallback(this.getCurrentLocalUser());
     }
     const course = window.attendanceStore ? window.attendanceStore.getCourseById(session.courseId) : null;
     const currentUser = this.getCurrentLocalUser();
+    if (this.legacyMode) {
+      const key = this.sanitizeKey(session.id);
+      const meta = {
+        id: session.id,
+        courseId: session.courseId,
+        courseCode: course ? course.code : '',
+        code: session.code,
+        date: session.date,
+        startTime: session.startTime,
+        durationMinutes: session.durationMinutes,
+        expiresAt: session.expiresAt,
+        isActive: session.isActive,
+        ownerKey: (course && course.ownerKey) || null,
+        teacherEmail: (course && course.teacherEmail) || null,
+        updatedAt: Date.now()
+      };
+      await this.sdk.update(this.sdk.ref(this.db, `${CLOUD_LEGACY_ROOT}/sessions/${key}`), meta);
+      return true;
+    }
     const uid = this.getFirebaseUid();
     const ownerKey = this.resolveCloudOwnerKey({ course, session });
     if (currentUser && (currentUser.role === 'teacher' || currentUser.role === 'admin') && ownerKey === uid) {
@@ -1141,8 +1273,12 @@ class CloudSyncManager {
 
   async closeSession(sessionId) {
     if (!this.isConnected() || !sessionId) return false;
-    if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser) await this.ensureFirebaseAuth().catch(() => {});
+    if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser && !this.legacyMode) await this.ensureFirebaseAuth().catch(() => {});
     const session = window.attendanceStore ? window.attendanceStore.getSessionById(sessionId) : null;
+    if (this.legacyMode) {
+      await this.sdk.update(this.sdk.ref(this.db, `${CLOUD_LEGACY_ROOT}/sessions/${this.sanitizeKey(sessionId)}`), { isActive: false, updatedAt: Date.now() });
+      return true;
+    }
     const course = session && window.attendanceStore ? window.attendanceStore.getCourseById(session.courseId) : null;
     const ownerKey = this.resolveCloudOwnerKey({ course, session });
     const key = this.sanitizeKey(ownerKey);
@@ -1157,7 +1293,13 @@ class CloudSyncManager {
 
   async syncRecordUpsert(record) {
     if (!this.isConnected() || !record) return false;
-    if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser) await this.ensureFirebaseAuth().catch(() => {});
+    if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser && !this.legacyMode) await this.ensureFirebaseAuth().catch(() => {});
+    if (this.legacyMode) {
+      const sessionKey = this.sanitizeKey(record.sessionId);
+      const studentKey = this.sanitizeStudentKey(record.studentId);
+      await this.sdk.set(this.sdk.ref(this.db, `${CLOUD_LEGACY_ROOT}/sessions/${sessionKey}/records/${studentKey}`), { ...record, updatedAt: Date.now() });
+      return true;
+    }
     const course = window.attendanceStore ? window.attendanceStore.getCourseById(record.courseId) : null;
     const ownerKey = this.resolveCloudOwnerKey({ course, record });
     const sessionKey = this.sanitizeKey(record.sessionId);
@@ -1191,9 +1333,20 @@ class CloudSyncManager {
   async submitAttendanceRemote({ studentId, studentName, passcode, courseId, latitude, longitude }) {
     if (!this.isConnected()) return null;
     const localUser = this.getCurrentLocalUser();
-    if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser) {
-      if (localUser) await this.ensureFirebaseAuth().catch(() => false);
-      else await this.ensureFirebaseGuestAuth().catch(() => false);
+    if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser && !this.legacyMode) {
+      let ok = false;
+      try {
+        if (localUser) ok = await this.ensureFirebaseAuth();
+        else ok = await this.ensureFirebaseGuestAuth();
+      } catch (err) {
+        ok = false;
+      }
+      if (!ok) {
+        await this.enableLegacyFallback(localUser);
+      }
+    }
+    if (this.legacyMode) {
+      return this._submitAttendanceLegacyRemote({ studentId, studentName, passcode, courseId, latitude, longitude });
     }
 
     const trimmedId = String(studentId || '').trim().toUpperCase();
@@ -1333,6 +1486,83 @@ class CloudSyncManager {
     };
   }
 
+  async _submitAttendanceLegacyRemote({ studentId, studentName, passcode, courseId, latitude, longitude }) {
+    if (!this.isConnected() || !this.sdk) return null;
+    const trimmedId = String(studentId || '').trim().toUpperCase();
+    const trimmedName = String(studentName || '').trim();
+    const trimmedCode = String(passcode || '').replace(/\D/g, '').trim();
+    const now = Date.now();
+
+    let sessionList = [];
+    try {
+      const snap = await this.sdk.get(this.sdk.ref(this.db, `${CLOUD_LEGACY_ROOT}/sessions`));
+      const raw = (snap && snap.val && snap.val()) || {};
+      sessionList = Object.values(raw);
+    } catch (e) {
+      sessionList = [];
+    }
+    if (window.attendanceStore && sessionList.length) {
+      window.attendanceStore.mergeCloudSessions(sessionList);
+    }
+    const isLive = (s) => s && s.isActive === true && new Date(s.expiresAt).getTime() > now;
+    const codeMatches = (s) => String(s.code || '').trim() === trimmedCode;
+    let session = sessionList.find(s => isLive(s) && codeMatches(s) && (!courseId || s.courseId === courseId))
+      || sessionList.find(s => isLive(s) && codeMatches(s));
+    if (!session) {
+      const expired = sessionList.find(s => codeMatches(s));
+      if (expired) return { success: false, message: 'This attendance session has already ended or expired.' };
+      return { success: false, message: 'No active session found for this code. Check the projector screen.' };
+    }
+
+    const sessionKey = this.sanitizeKey(session.id);
+    const studentKey = this.sanitizeStudentKey(trimmedId);
+    const recRef = this.sdk.ref(this.db, `${CLOUD_LEGACY_ROOT}/sessions/${sessionKey}/records/${studentKey}`);
+    try {
+      const existing = await this.sdk.get(recRef);
+      const already = existing && (typeof existing.exists === 'function' ? existing.exists() : existing.val() !== null);
+      if (already) {
+        return { success: false, message: `Attendance has already been recorded for ${trimmedId} in this session.` };
+      }
+    } catch (e) {}
+
+    const timeRemainingSec = Math.floor((new Date(session.expiresAt).getTime() - now) / 1000);
+    const status = timeRemainingSec < 120 ? 'Late' : 'Present';
+    const localCourse = window.attendanceStore ? window.attendanceStore.getCourseById(session.courseId) : null;
+
+    const record = {
+      id: 'att-' + now.toString(36) + '-' + Math.random().toString(36).slice(2, 6),
+      sessionId: session.id,
+      courseId: session.courseId,
+      courseCode: (localCourse && localCourse.code) || session.courseCode || '',
+      courseTitle: (localCourse && localCourse.title) || session.courseTitle || '',
+      courseName: (localCourse && localCourse.title) || session.courseTitle || 'Course',
+      studentId: trimmedId,
+      studentName: trimmedName,
+      ownerKey: (localCourse && localCourse.ownerKey) || session.ownerKey || null,
+      teacherEmail: (localCourse && localCourse.teacherEmail) || session.teacherEmail || null,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      date: session.date || new Date(now).toISOString().split('T')[0],
+      status,
+      updatedAt: now
+    };
+    if (typeof latitude === 'number' && typeof longitude === 'number') {
+      record.latitude = latitude;
+      record.longitude = longitude;
+    }
+    await this.sdk.set(recRef, record);
+    if (window.attendanceStore) {
+      window.attendanceStore.upsertAttendanceRecord(record);
+      window.attendanceStore.enrollStudent(trimmedId, session.courseId, trimmedName);
+    }
+    return {
+      success: true,
+      record,
+      courseName: record.courseName,
+      courseCode: record.courseCode,
+      status
+    };
+  }
+
   async findActiveSessionByCode(code, courseId) {
     const trimmed = String(code || '').replace(/\D/g, '').trim();
     if (!trimmed) return null;
@@ -1348,6 +1578,16 @@ class CloudSyncManager {
 
     if (!this.isConnected() || !this.sdk) return null;
     try {
+      if (this.legacyMode) {
+        const snap = await this.sdk.get(this.sdk.ref(this.db, `${CLOUD_LEGACY_ROOT}/sessions`));
+        const list = Object.values((snap && snap.val && snap.val()) || {});
+        if (window.attendanceStore) window.attendanceStore.mergeCloudSessions(list);
+        return list.find((s) =>
+          String(s.code || '').trim() === trimmed &&
+          (!courseId || s.courseId === courseId) &&
+          s.isActive && new Date(s.expiresAt).getTime() > Date.now()
+        ) || null;
+      }
       const snap = await this.sdk.get(this.sdk.ref(this.db, `${CLOUD_ROOT}/activeCodes/${this.sanitizeKey(trimmed)}`));
       const meta = snap && snap.val ? snap.val() : null;
       if (!meta || !meta.isActive || new Date(meta.expiresAt).getTime() <= Date.now()) return null;
