@@ -36,11 +36,10 @@ A gorgeous, fast, and intuitive student attendance web application built with **
 - **Email Verification After Registration:** New accounts must verify their email with a 6-digit code (15-minute expiry, 30-second resend cooldown) before signing in. Sends via EmailJS when configured, or displays an auto-fillable demo code in local mode.
 
 ### ☁️ Cloud Sync (Firebase Realtime Database)
-- **Cross-Device Live Roster:** Teacher starts a session → QR code syncs to Firebase → students on their phones scan the QR and check in → the teacher's Live Roster and Projector Mode update in real time automatically.
-- **Offline-First with Fallback:** If Firebase is unreachable or not configured, the app continues working locally via `localStorage` (plus instant same-browser multi-tab sync via `BroadcastChannel`).
-- **Two Ways to Configure:**
-  1. Paste your Firebase Web App config in **`js/firebase-config.js`** (applies to all visitors automatically), or
-  2. Click the **Cloud Sync** button in the navigation bar and paste your Firebase config JSON in-app.
+- **Pre-Configured & Ready:** Firebase Realtime Database is configured in `js/firebase-config.js` (`attendance-hub-37c07`), so every teacher and student device automatically connects on page load.
+- **Cross-Device Live Roster:** Teacher starts a session → students scan the QR or enter the 4-digit PIN on their phones → attendance writes directly to Firebase → the teacher's Live Roster, Projector Mode feed, and analytics update in real time automatically.
+- **Offline-First with Fallback:** If offline or unreachable, the app continues working locally via `localStorage` (plus instant same-browser multi-tab sync via `BroadcastChannel`).
+- **In-App Override:** Click the **Cloud Sync** button in the navigation bar to view status, paste a different Firebase config, copy a Student Sync Link, push local data, or copy the database rules.
 - **Required Realtime Database Rules:**
 ```json
 {
