@@ -134,7 +134,7 @@ class App {
       } catch (e) {}
       // Regex extraction fallback for JS object literals with single quotes / unquoted keys
       const cfg = {};
-      const keys = ['apiKey', 'authDomain', 'databaseURL', 'projectId', 'storageBucket', 'messagingSenderId', 'appId'];
+      const keys = ['apiKey', 'authDomain', 'databaseURL', 'projectId', 'storageBucket', 'messagingSenderId', 'appId', 'measurementId'];
       for (const k of keys) {
         const m = objText.match(new RegExp(`${k}\\s*[:=]\\s*["']([^"']+)["']`));
         if (m) cfg[k] = m[1];
