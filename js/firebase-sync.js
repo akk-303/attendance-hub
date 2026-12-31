@@ -41,7 +41,7 @@ const FIREBASE_RULES_SNIPPET = `{
                 "records": {
                   "$studentKey": {
                     ".read": "auth != null && (!data.exists() || data.child('authUid').val() === auth.uid || data.child('studentId').val() === root.child('attendanceHub/v2/users').child(auth.uid).child('studentId').val())",
-                    ".write": "auth != null && !data.exists() && newData.child('authUid').val() === auth.uid && newData.child('sessionId').val() === $sessionId && root.child('attendanceHub/v2/owners').child($ownerKey).child('sessions').child($sessionId).child('isActive').val() === true && newData.child('courseId').val() === root.child('attendanceHub/v2/owners').child($ownerKey).child('sessions').child($sessionId).child('courseId').val()"
+                    ".write": "auth != null && !data.exists() && newData.child('authUid').val() === auth.uid && newData.child('sessionId').val() === $sessionId && root.child('attendanceHub/v2/owners').child($ownerKey).child('sessions').child($sessionId).child('isActive').val() === true && now < root.child('attendanceHub/v2/owners').child($ownerKey).child('sessions').child($sessionId).child('expiresAtMs').val() && newData.child('courseId').val() === root.child('attendanceHub/v2/owners').child($ownerKey).child('sessions').child($sessionId).child('courseId').val()"
                   }
                 }
               }
@@ -1107,6 +1107,7 @@ class CloudSyncManager {
       startTime: session.startTime,
       durationMinutes: session.durationMinutes,
       expiresAt: session.expiresAt,
+      expiresAtMs: new Date(session.expiresAt).getTime(),
       isActive: session.isActive,
       teacherId: session.teacherId || (currentUser ? currentUser.id : null),
       teacherEmail: session.teacherEmail || (currentUser ? currentUser.email : ''),
@@ -1124,6 +1125,7 @@ class CloudSyncManager {
       courseTitle: meta.courseTitle,
       room: meta.room,
       expiresAt: session.expiresAt,
+      expiresAtMs: new Date(session.expiresAt).getTime(),
       isActive: !!session.isActive,
       updatedAt: Date.now()
     };
