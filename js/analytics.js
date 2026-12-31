@@ -213,6 +213,12 @@ class AnalyticsController {
       container.innerHTML = '';
       return;
     }
+    const user = window.authManager ? window.authManager.getCurrentUser() : null;
+    const course = window.attendanceStore ? window.attendanceStore.getCourseById(courseId) : null;
+    if (user && course && window.attendanceStore.isCourseOwnedBy && !window.attendanceStore.isCourseOwnedBy(course, user)) {
+      container.innerHTML = '';
+      return;
+    }
 
     const insights = this.computeCourseInsights(courseId);
     container.innerHTML = `
@@ -258,8 +264,9 @@ class AnalyticsController {
     const container = document.getElementById('student-analytics-section');
     if (!container || !studentId) return;
     const store = window.attendanceStore;
+    const user = window.authManager ? window.authManager.getCurrentUser() : null;
     const records = store.getStudentAttendance(studentId);
-    const courses = store.getCourses();
+    const courses = store.getCoursesForStudent ? store.getCoursesForStudent(studentId, user) : store.getCourses();
 
     const perCourse = courses.map(c => {
       const cRecs = records.filter(r => r.courseId === c.id);
@@ -268,13 +275,14 @@ class AnalyticsController {
       const late = cRecs.filter(r => r.status === 'Late').length;
       const rate = total === 0 ? 0 : Math.round(((present + late * 0.5) / total) * 100);
       return { course: c, total, present, late, rate };
-    }).filter(x => x.total > 0 || x.course.id === 'c-cs101');
+    });
 
     container.innerHTML = `
       <div class="glass-panel" style="padding: 1.5rem;">
         <h3 style="font-size: 1.1rem; font-weight: 700; margin-bottom: 0.25rem;">Course Attendance Breakdown</h3>
         <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 1.1rem;">Per-course attendance rate compared to 75% requirement</p>
         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem;">
+          ${perCourse.length === 0 ? '<div style="color:var(--text-muted); font-size:0.85rem;">No enrolled courses yet. Check in with a class QR/PIN to enroll.</div>' : ''}
           ${perCourse.map(item => {
             const color = item.rate >= 75 ? 'var(--accent-emerald)' : 'var(--accent-rose)';
             return `
