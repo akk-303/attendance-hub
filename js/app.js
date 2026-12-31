@@ -87,6 +87,10 @@ class App {
     const modal = document.getElementById('firebase-config-modal');
     const textarea = document.getElementById('firebase-config-input');
     const statusEl = document.getElementById('fb-modal-status');
+    const rulesPre = document.getElementById('fb-rules-snippet');
+    if (rulesPre && window.FIREBASE_RULES_SNIPPET) {
+      rulesPre.textContent = window.FIREBASE_RULES_SNIPPET;
+    }
 
     if (textarea && window.cloudSync) {
       const cfg = window.cloudSync.getConfig();
@@ -239,12 +243,20 @@ class App {
     // Auth state changed listener
     window.addEventListener('auth-state-changed', () => {
       this.syncAuthState();
-      if (window.cloudSync && window.cloudSync.isConnected()) {
+      if (window.cloudSync && window.cloudSync.isConnected() && typeof window.cloudSync.handleAuthChange === 'function') {
+        window.cloudSync.handleAuthChange().then(() => {
+          if (window.cloudSync.lastAuthError && !this._authWarned) {
+            this._authWarned = true;
+            this.showToast('Firebase Auth: enable Email/Password sign-in in Firebase Console to sync with cloud.', 'error');
+          }
+        }).catch(() => {});
+      } else if (window.cloudSync && window.cloudSync.isConnected()) {
         window.cloudSync.refreshTeacherSubscriptions();
       }
       if (window.aiChatbot && window.aiChatbot.initialized) {
         window.aiChatbot.renderSuggestions();
       }
+      if (window.notificationManager) window.notificationManager.updateBadge();
     });
 
     // Cloud sync status listener
@@ -317,11 +329,24 @@ class App {
 
       // Update role pills active state
       const teacherPill = document.getElementById('pill-teacher');
+      const adminPill = document.getElementById('pill-admin');
       const studentPill = document.getElementById('pill-student');
-      if (teacherPill) teacherPill.classList.toggle('active', user.role === 'teacher');
+      if (teacherPill) {
+        teacherPill.classList.toggle('active', user.role === 'teacher');
+        teacherPill.textContent = 'Teacher Mode';
+      }
+      if (adminPill) adminPill.classList.toggle('active', user.role === 'admin');
       if (studentPill) studentPill.classList.toggle('active', user.role === 'student');
 
-      if (user.role === 'teacher') {
+      const dashTitle = document.getElementById('teacher-dashboard-title');
+      const dashSub = document.getElementById('teacher-dashboard-subtitle');
+      if (user.role === 'teacher' || user.role === 'admin') {
+        if (dashTitle) dashTitle.textContent = user.role === 'admin' ? 'Admin Dashboard' : 'Instructor Dashboard';
+        if (dashSub) {
+          dashSub.textContent = user.role === 'admin'
+            ? 'Viewing all teachers, courses, sessions, and attendance records across the institution.'
+            : 'Manage your courses, launch interactive session screens, and track live attendance.';
+        }
         if (teacherView) teacherView.classList.add('active');
         window.teacherController.init();
       } else {
@@ -345,7 +370,10 @@ class App {
 
     if (targetRole === 'teacher') {
       window.authManager.loginAsDemoTeacher();
-      this.showToast('Switched to Teacher Workspace', 'info');
+      this.showToast('Switched to Teacher Workspace (Dr. Sarah Jenkins)', 'info');
+    } else if (targetRole === 'admin') {
+      window.authManager.loginAsDemoAdmin();
+      this.showToast('Switched to Admin Workspace (All Teachers)', 'info');
     } else {
       window.authManager.loginAsDemoStudent();
       this.showToast('Switched to Student Workspace', 'info');
