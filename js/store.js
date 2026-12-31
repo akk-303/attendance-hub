@@ -224,7 +224,7 @@ class AttendanceStore {
         Object.assign(c, legacyOwnerMap[c.code]);
         changed = true;
       }
-      if (c.teacherEmail && c.ownerKey && !/[a-z_]/.test(c.ownerKey) || (c.ownerKey && c.ownerKey.startsWith('u-'))) {
+      if (c.teacherEmail && c.ownerKey && (c.ownerKey === c.teacherId || c.ownerKey.startsWith('u-'))) {
         const derived = String(c.teacherEmail).trim().toLowerCase().replace(/[.#$\[\]\/@]/g, '_');
         if (derived && c.ownerKey !== derived) { c.ownerKey = derived; changed = true; }
       }
@@ -531,6 +531,7 @@ class AttendanceStore {
       if (!raw || !raw.id) continue;
       incomingIds.add(raw.id);
       const { updatedAt, ...clean } = raw;
+      if (!clean.cloudOwnerKey && clean.ownerKey) clean.cloudOwnerKey = clean.ownerKey;
       const existing = byId.get(clean.id);
       if (!existing) {
         courses.push(clean);
