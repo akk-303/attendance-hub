@@ -6,6 +6,7 @@
 
 const CLOUD_ROOT = 'attendanceHub/v1';
 const CLOUD_CONFIG_STORAGE_KEY = 'attendance_firebase_config';
+const CLOUD_DISABLED_KEY = 'attendance_cloud_disabled';
 const FIREBASE_SDK_BASE = 'https://www.gstatic.com/firebasejs/10.14.1';
 
 const FIREBASE_RULES_SNIPPET = `{
@@ -172,9 +173,13 @@ class CloudSyncManager {
     if (fromUrl) {
       try {
         localStorage.setItem(CLOUD_CONFIG_STORAGE_KEY, JSON.stringify(fromUrl));
+        localStorage.removeItem(CLOUD_DISABLED_KEY);
       } catch (e) {}
       return fromUrl;
     }
+    try {
+      if (localStorage.getItem(CLOUD_DISABLED_KEY) === 'true') return null;
+    } catch (e) {}
     try {
       const stored = localStorage.getItem(CLOUD_CONFIG_STORAGE_KEY);
       if (stored) {
@@ -193,6 +198,7 @@ class CloudSyncManager {
     if (!cfg) return false;
     try {
       localStorage.setItem(CLOUD_CONFIG_STORAGE_KEY, JSON.stringify(cfg));
+      localStorage.removeItem(CLOUD_DISABLED_KEY);
     } catch (e) {}
     return this.connect(cfg);
   }
@@ -365,13 +371,19 @@ class CloudSyncManager {
     if (!cfg) {
       throw new Error('Invalid Firebase config JSON. Make sure databaseURL is present.');
     }
-    localStorage.setItem(CLOUD_CONFIG_STORAGE_KEY, JSON.stringify(cfg));
+    try {
+      localStorage.setItem(CLOUD_CONFIG_STORAGE_KEY, JSON.stringify(cfg));
+      localStorage.removeItem(CLOUD_DISABLED_KEY);
+    } catch (e) {}
     return this.connect(cfg);
   }
 
   async clearConfig() {
     this.cleanupSubscriptions();
-    localStorage.removeItem(CLOUD_CONFIG_STORAGE_KEY);
+    try {
+      localStorage.removeItem(CLOUD_CONFIG_STORAGE_KEY);
+      localStorage.setItem(CLOUD_DISABLED_KEY, 'true');
+    } catch (e) {}
 
     if (this.sdkApp && this.sdk && this.sdk.appMod && this.sdk.appMod.deleteApp) {
       try { await this.sdk.appMod.deleteApp(this.sdkApp); } catch (e) {}
@@ -379,11 +391,6 @@ class CloudSyncManager {
     this.sdkApp = null;
     this.db = null;
     this.sdk = null;
-
-    const fallbackCfg = this.normalizeConfig(window.FIREBASE_CONFIG);
-    if (fallbackCfg) {
-      return this.connect(fallbackCfg).catch(() => false);
-    }
     this.config = null;
     this.lastError = null;
     this.setStatus('local', 'Local Mode (browser only)');
