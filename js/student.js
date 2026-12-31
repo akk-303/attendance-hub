@@ -112,6 +112,14 @@ class StudentController {
         if (Array.from(courseSelect.options).some(o => o.value === resolvedCourseId)) {
           courseSelect.value = resolvedCourseId;
         } else {
+          const pendingCourse = window.attendanceStore.getCourseById(resolvedCourseId);
+          if (pendingCourse) {
+            const opt = document.createElement('option');
+            opt.value = pendingCourse.id;
+            opt.textContent = `${pendingCourse.code}: ${pendingCourse.title}`;
+            courseSelect.appendChild(opt);
+            courseSelect.value = resolvedCourseId;
+          }
           courseSelect.dataset.qrPending = resolvedCourseId;
         }
       }
@@ -218,10 +226,20 @@ class StudentController {
     const select = document.getElementById('student-course-select');
     if (!select) return;
 
-    const courses = window.attendanceStore.getCourses();
+    const user = window.authManager ? window.authManager.getCurrentUser() : null;
+    const studentId = user ? user.studentId : null;
+    const enrolledCourses = (window.attendanceStore.getCoursesForStudent
+      ? window.attendanceStore.getCoursesForStudent(studentId, user)
+      : window.attendanceStore.getCourses()).slice();
+    // Include pending QR course if not yet enrolled
+    const pendingCourseId = select.dataset.qrPending || (this.pendingQr && this.pendingQr.course);
+    if (pendingCourseId && !enrolledCourses.some(c => c.id === pendingCourseId)) {
+      const pc = window.attendanceStore.getCourseById(pendingCourseId);
+      if (pc) enrolledCourses.push(pc);
+    }
     const previousValue = select.value;
     select.innerHTML = '<option value="">-- Any Active Class Session --</option>';
-    courses.forEach(c => {
+    enrolledCourses.forEach(c => {
       const opt = document.createElement('option');
       opt.value = c.id;
       opt.textContent = `${c.code}: ${c.title}`;
@@ -602,8 +620,18 @@ class StudentController {
         }
         if (course) {
           const courseSelect = document.getElementById('student-course-select');
-          if (courseSelect && Array.from(courseSelect.options).some(o => o.value === course)) {
+          if (courseSelect) {
+            if (!Array.from(courseSelect.options).some(o => o.value === course)) {
+              const cObj = window.attendanceStore.getCourseById(course);
+              if (cObj) {
+                const opt = document.createElement('option');
+                opt.value = cObj.id;
+                opt.textContent = `${cObj.code}: ${cObj.title}`;
+                courseSelect.appendChild(opt);
+              }
+            }
             courseSelect.value = course;
+            courseSelect.dataset.qrPending = course;
           }
         }
         // Auto trigger submit
