@@ -24,13 +24,13 @@ const FIREBASE_RULES_SNIPPET = `{
         "ownerIndex": {
           ".read": "auth != null && (auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')",
           "$ownerKey": {
-            ".write": "auth != null && ((!data.exists() && newData.child('email').val() === auth.token.email) || (data.exists() && data.child('email').val() === auth.token.email) || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')"
+            ".write": "auth != null && (auth.uid === $ownerKey || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')"
           }
         },
         "owners": {
           "$ownerKey": {
-            ".read": "auth != null && (root.child('attendanceHub/v2/owners').child($ownerKey).child('email').val() === auth.token.email || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')",
-            ".write": "auth != null && ((!data.exists() && newData.child('email').val() === auth.token.email) || (data.exists() && data.child('email').val() === auth.token.email) || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')",
+            ".read": "auth != null && (auth.uid === $ownerKey || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')",
+            ".write": "auth != null && (auth.uid === $ownerKey || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')",
             "courses": {
               "$courseId": {
                 ".read": "auth != null && root.child('attendanceHub/v2/enrollments').child(auth.uid).child($courseId).exists()"
@@ -51,7 +51,7 @@ const FIREBASE_RULES_SNIPPET = `{
         "activeCodes": {
           "$code": {
             ".read": "auth != null",
-            ".write": "auth != null && ((newData.exists() && root.child('attendanceHub/v2/owners').child(newData.child('ownerKey').val()).child('email').val() === auth.token.email) || (data.exists() && root.child('attendanceHub/v2/owners').child(data.child('ownerKey').val()).child('email').val() === auth.token.email) || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')"
+            ".write": "auth != null && ((newData.exists() && newData.child('ownerKey').val() === auth.uid) || (data.exists() && data.child('ownerKey').val() === auth.uid) || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')"
           }
         },
         "enrollments": {
@@ -145,6 +145,28 @@ class CloudSyncManager {
       return this.sanitizeKey(String(user.email).trim().toLowerCase());
     }
     return this.sanitizeKey(user.ownerKey || user.id || 'unassigned');
+  }
+
+  resolveCloudOwnerKey({ course = null, session = null, record = null } = {}) {
+    const currentUser = this.getCurrentLocalUser();
+    const uid = this.getFirebaseUid();
+    const store = window.attendanceStore;
+    const c = course || (store && session ? store.getCourseById(session.courseId) : null) || (store && record ? store.getCourseById(record.courseId) : null);
+    const localOwner = currentUser ? this.getOwnerKeyForUser(currentUser) : null;
+    const ownedByCurrent = !!(c && currentUser && (
+      c.teacherId === currentUser.id ||
+      (c.teacherEmail && currentUser.email && c.teacherEmail.toLowerCase() === currentUser.email.toLowerCase()) ||
+      c.ownerKey === localOwner || c.ownerKey === currentUser.id || c.ownerKey === uid
+    ));
+    if (uid && ownedByCurrent) return uid;
+    if (session && session.cloudOwnerKey) return session.cloudOwnerKey;
+    if (record && record.cloudOwnerKey) return record.cloudOwnerKey;
+    if (c && c.cloudOwnerKey) return c.cloudOwnerKey;
+    if (uid && currentUser && currentUser.role === 'admin' && !c) return uid;
+    if (session && session.ownerKey) return session.ownerKey;
+    if (record && record.ownerKey) return record.ownerKey;
+    if (c && c.ownerKey) return c.ownerKey;
+    return uid || localOwner || 'unassigned';
   }
 
   async ensureOwnerNode(ownerKey, localUser) {
@@ -690,6 +712,19 @@ class CloudSyncManager {
 
   async onFirebaseAuthReady(fbUser) {
     if (!fbUser || !fbUser.uid) return;
+    if (this._readyUid === fbUser.uid && this._readyPromise) {
+      return this._readyPromise;
+    }
+    this._readyUid = fbUser.uid;
+    this._readyPromise = this._doOnFirebaseAuthReady(fbUser).finally(() => {
+      this._readyUid = null;
+      this._readyPromise = null;
+    });
+    return this._readyPromise;
+  }
+
+  async _doOnFirebaseAuthReady(fbUser) {
+    if (!fbUser || !fbUser.uid) return;
     this.fbUser = fbUser;
     const localUser = this.getCurrentLocalUser();
     if (localUser) {
@@ -699,9 +734,8 @@ class CloudSyncManager {
       this.syncLocalOwnershipToUid(fbUser.uid, localUser);
       await this.writeUserProfile(fbUser.uid, localUser);
       if (localUser.role === 'teacher' || localUser.role === 'admin') {
-        const ownerKey = this.getOwnerKeyForUser(localUser);
-        await this.ensureOwnerNode(ownerKey, localUser);
-        await this.writeOwnerIndex(ownerKey, localUser);
+        await this.ensureOwnerNode(fbUser.uid, localUser);
+        await this.writeOwnerIndex(fbUser.uid, localUser);
       }
       if (localUser.role === 'student' && localUser.studentId) {
         await this.seedStudentEnrollmentsToCloud(fbUser.uid, localUser);
@@ -716,8 +750,8 @@ class CloudSyncManager {
       const localEnrolledIds = window.attendanceStore.getEnrolledCourseIds(localUser.studentId);
       for (const cid of localEnrolledIds) {
         const course = window.attendanceStore.getCourseById(cid);
-        if (!course) continue;
-        const ownerKey = course.ownerKey || course.teacherId || 'unassigned';
+        if (!course || !course.cloudOwnerKey) continue;
+        const ownerKey = course.cloudOwnerKey;
         try {
           await this.sdk.update(
             this.sdk.ref(this.db, `${CLOUD_ROOT}/enrollments/${this.sanitizeKey(uid)}/${this.sanitizeKey(cid)}`),
@@ -758,7 +792,7 @@ class CloudSyncManager {
     if (localUser.role === 'admin') {
       await this.subscribeAdminData(uid);
     } else if (localUser.role === 'teacher') {
-      const ownerKey = this.getOwnerKeyForUser(localUser);
+      const ownerKey = uid || this.getOwnerKeyForUser(localUser);
       await this.ensureOwnerNode(ownerKey, localUser);
       await this.writeOwnerIndex(ownerKey, localUser);
       await this.migrateLegacyDataIfNeeded(ownerKey, localUser);
@@ -1010,18 +1044,15 @@ class CloudSyncManager {
     }
     const currentUser = this.getCurrentLocalUser();
     const uid = this.getFirebaseUid();
-    let ownerKey = course.ownerKey || (course.teacherEmail ? this.sanitizeKey(course.teacherEmail) : null) || (currentUser ? this.getOwnerKeyForUser(currentUser) : null) || uid || 'unassigned';
-    if (currentUser && (currentUser.role === 'teacher' || currentUser.role === 'admin')) {
-      const isOwn = course.teacherId === currentUser.id || (course.teacherEmail && currentUser.email && course.teacherEmail.toLowerCase() === currentUser.email.toLowerCase()) || course.ownerKey === this.getOwnerKeyForUser(currentUser) || course.ownerKey === currentUser.id || !course.teacherId;
-      if (isOwn) {
-        ownerKey = this.getOwnerKeyForUser(currentUser);
-        await this.ensureOwnerNode(ownerKey, currentUser);
-      }
+    const ownerKey = this.resolveCloudOwnerKey({ course });
+    if (currentUser && (currentUser.role === 'teacher' || currentUser.role === 'admin') && ownerKey === uid) {
+      await this.ensureOwnerNode(ownerKey, currentUser);
     }
     const key = this.sanitizeKey(ownerKey);
     const payload = {
       ...course,
       ownerKey: ownerKey,
+      cloudOwnerKey: ownerKey,
       teacherId: course.teacherId || (currentUser ? currentUser.id : null),
       teacherEmail: course.teacherEmail || (currentUser ? currentUser.email : ''),
       updatedAt: Date.now()
@@ -1034,16 +1065,15 @@ class CloudSyncManager {
     if (!this.isConnected() || !courseId) return false;
     if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser) await this.ensureFirebaseAuth().catch(() => {});
     const course = window.attendanceStore ? window.attendanceStore.getCourseById(courseId) : null;
-    const currentUser = this.getCurrentLocalUser();
-    const uid = this.getFirebaseUid();
-    const ownerKey = (course && course.ownerKey) || (currentUser ? this.getOwnerKeyForUser(currentUser) : null) || uid;
+    const ownerKey = this.resolveCloudOwnerKey({ course });
     const key = this.sanitizeKey(ownerKey);
     const courseKey = this.sanitizeKey(courseId);
     await this.sdk.remove(this.sdk.ref(this.db, `${CLOUD_ROOT}/owners/${key}/courses/${courseKey}`));
     for (const sid of sessionIds) {
       if (!sid) continue;
       const sess = window.attendanceStore ? window.attendanceStore.getSessionById(sid) : null;
-      await this.sdk.remove(this.sdk.ref(this.db, `${CLOUD_ROOT}/owners/${key}/sessions/${this.sanitizeKey(sid)}`));
+      const sessOwnerKey = sess ? this.resolveCloudOwnerKey({ course, session: sess }) : ownerKey;
+      await this.sdk.remove(this.sdk.ref(this.db, `${CLOUD_ROOT}/owners/${this.sanitizeKey(sessOwnerKey)}/sessions/${this.sanitizeKey(sid)}`));
       if (sess && sess.code) {
         try { await this.sdk.remove(this.sdk.ref(this.db, `${CLOUD_ROOT}/activeCodes/${this.sanitizeKey(sess.code)}`)); } catch (e) {}
       }
@@ -1060,13 +1090,9 @@ class CloudSyncManager {
     const course = window.attendanceStore ? window.attendanceStore.getCourseById(session.courseId) : null;
     const currentUser = this.getCurrentLocalUser();
     const uid = this.getFirebaseUid();
-    let ownerKey = session.ownerKey || (course && course.ownerKey) || (currentUser ? this.getOwnerKeyForUser(currentUser) : null) || uid || 'unassigned';
-    if (currentUser && (currentUser.role === 'teacher' || currentUser.role === 'admin')) {
-      const courseOwned = course && (course.teacherId === currentUser.id || (course.teacherEmail && currentUser.email && course.teacherEmail.toLowerCase() === currentUser.email.toLowerCase()) || course.ownerKey === this.getOwnerKeyForUser(currentUser) || course.ownerKey === currentUser.id);
-      if (courseOwned || !course) {
-        ownerKey = this.getOwnerKeyForUser(currentUser);
-        await this.ensureOwnerNode(ownerKey, currentUser);
-      }
+    const ownerKey = this.resolveCloudOwnerKey({ course, session });
+    if (currentUser && (currentUser.role === 'teacher' || currentUser.role === 'admin') && ownerKey === uid) {
+      await this.ensureOwnerNode(ownerKey, currentUser);
     }
     const key = this.sanitizeKey(ownerKey);
     const sessionKey = this.sanitizeKey(session.id);
@@ -1114,9 +1140,7 @@ class CloudSyncManager {
     if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser) await this.ensureFirebaseAuth().catch(() => {});
     const session = window.attendanceStore ? window.attendanceStore.getSessionById(sessionId) : null;
     const course = session && window.attendanceStore ? window.attendanceStore.getCourseById(session.courseId) : null;
-    const currentUser = this.getCurrentLocalUser();
-    const uid = this.getFirebaseUid();
-    const ownerKey = (session && session.ownerKey) || (course && course.ownerKey) || (currentUser ? this.getOwnerKeyForUser(currentUser) : null) || uid;
+    const ownerKey = this.resolveCloudOwnerKey({ course, session });
     const key = this.sanitizeKey(ownerKey);
     await this.sdk.update(this.sdk.ref(this.db, `${CLOUD_ROOT}/owners/${key}/sessions/${this.sanitizeKey(sessionId)}`), { isActive: false, updatedAt: Date.now() });
     if (session && session.code) {
@@ -1131,13 +1155,11 @@ class CloudSyncManager {
     if (!this.isConnected() || !record) return false;
     if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser) await this.ensureFirebaseAuth().catch(() => {});
     const course = window.attendanceStore ? window.attendanceStore.getCourseById(record.courseId) : null;
-    const currentUser = this.getCurrentLocalUser();
-    const uid = this.getFirebaseUid();
-    const ownerKey = record.ownerKey || (course && course.ownerKey) || (currentUser ? this.getOwnerKeyForUser(currentUser) : null) || uid || 'unassigned';
+    const ownerKey = this.resolveCloudOwnerKey({ course, record });
     const sessionKey = this.sanitizeKey(record.sessionId);
     const studentKey = this.sanitizeStudentKey(record.studentId);
     const key = this.sanitizeKey(ownerKey);
-    const payload = { ...record, ownerKey: ownerKey, updatedAt: Date.now() };
+    const payload = { ...record, ownerKey: ownerKey, cloudOwnerKey: ownerKey, updatedAt: Date.now() };
     await this.sdk.set(this.sdk.ref(this.db, `${CLOUD_ROOT}/owners/${key}/sessions/${sessionKey}/records/${studentKey}`), payload);
     if (record.authUid) {
       try {
