@@ -8,6 +8,7 @@ const STORAGE_KEYS = {
   COURSES: 'attendance_courses',
   SESSIONS: 'attendance_sessions',
   ATTENDANCE: 'attendance_records',
+  ENROLLMENTS: 'attendance_enrollments',
   CURRENT_USER: 'attendance_current_user',
   THEME: 'attendance_theme'
 };
@@ -15,6 +16,7 @@ const STORAGE_KEYS = {
 class AttendanceStore {
   constructor() {
     this.initDemoData();
+    this.ensureOwnershipMigration();
   }
 
   // Initialize realistic demo dataset if first time
@@ -30,7 +32,10 @@ class AttendanceStore {
           room: 'Hall B-102',
           latitude: 40.7128,
           longitude: -74.0060,
-          geofenceRadius: 75
+          geofenceRadius: 75,
+          teacherId: 'u-teacher-1',
+          teacherEmail: 'teacher@univ.edu',
+          ownerKey: 'teacher_univ_edu'
         },
         {
           id: 'c-eng204',
@@ -41,7 +46,10 @@ class AttendanceStore {
           room: 'Lab 4',
           latitude: 40.7135,
           longitude: -74.0055,
-          geofenceRadius: 75
+          geofenceRadius: 75,
+          teacherId: 'u-teacher-1',
+          teacherEmail: 'teacher@univ.edu',
+          ownerKey: 'teacher_univ_edu'
         },
         {
           id: 'c-mth201',
@@ -52,17 +60,39 @@ class AttendanceStore {
           room: 'Lecture Hall 1',
           latitude: 40.7122,
           longitude: -74.0068,
-          geofenceRadius: 75
+          geofenceRadius: 75,
+          teacherId: 'u-teacher-2',
+          teacherEmail: 'marcus@univ.edu',
+          ownerKey: 'marcus_univ_edu'
         }
       ];
 
       const demoUsers = [
+        {
+          id: 'u-admin-1',
+          email: 'admin@univ.edu',
+          password: 'demo123',
+          name: 'System Administrator',
+          role: 'admin',
+          ownerKey: 'admin_univ_edu',
+          emailVerified: true
+        },
         {
           id: 'u-teacher-1',
           email: 'teacher@univ.edu',
           password: 'demo123',
           name: 'Dr. Sarah Jenkins',
           role: 'teacher',
+          ownerKey: 'teacher_univ_edu',
+          emailVerified: true
+        },
+        {
+          id: 'u-teacher-2',
+          email: 'marcus@univ.edu',
+          password: 'demo123',
+          name: 'Prof. Marcus Vance',
+          role: 'teacher',
+          ownerKey: 'marcus_univ_edu',
           emailVerified: true
         },
         {
@@ -98,7 +128,10 @@ class AttendanceStore {
           startTime: '10:00 AM',
           durationMinutes: 10,
           expiresAt: new Date(Date.now() - 6 * 24 * 3600 * 1000).toISOString(),
-          isActive: false
+          isActive: false,
+          teacherId: 'u-teacher-1',
+          teacherEmail: 'teacher@univ.edu',
+          ownerKey: 'teacher_univ_edu'
         },
         {
           id: 's-hist-2',
@@ -108,7 +141,10 @@ class AttendanceStore {
           startTime: '10:00 AM',
           durationMinutes: 10,
           expiresAt: new Date(Date.now() - 4 * 24 * 3600 * 1000).toISOString(),
-          isActive: false
+          isActive: false,
+          teacherId: 'u-teacher-1',
+          teacherEmail: 'teacher@univ.edu',
+          ownerKey: 'teacher_univ_edu'
         },
         {
           id: 's-hist-3',
@@ -118,7 +154,10 @@ class AttendanceStore {
           startTime: '10:00 AM',
           durationMinutes: 10,
           expiresAt: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString(),
-          isActive: false
+          isActive: false,
+          teacherId: 'u-teacher-1',
+          teacherEmail: 'teacher@univ.edu',
+          ownerKey: 'teacher_univ_edu'
         }
       ];
 
@@ -142,18 +181,224 @@ class AttendanceStore {
             studentName: stu.name,
             timestamp: new Date(new Date(sess.date).getTime() + (sIdx * 60 + stuIdx * 2) * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
             date: sess.date,
-            status: status
+            status: status,
+            teacherId: sess.teacherId,
+            teacherEmail: sess.teacherEmail,
+            ownerKey: sess.ownerKey
           });
         });
       });
+
+      const demoEnrollments = {
+        'STU-2024-042': ['c-cs101', 'c-eng204'],
+        'STU-2024-001': ['c-cs101'],
+        'STU-2024-002': ['c-cs101'],
+        'STU-2024-003': ['c-cs101'],
+        'STU-2024-004': ['c-cs101'],
+        'STU-2024-005': ['c-cs101'],
+        'STU-2024-006': ['c-cs101'],
+        'STU-2024-007': ['c-cs101']
+      };
 
       // Save to localStorage
       localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(demoUsers));
       localStorage.setItem(STORAGE_KEYS.COURSES, JSON.stringify(demoCourses));
       localStorage.setItem(STORAGE_KEYS.SESSIONS, JSON.stringify(demoSessions));
       localStorage.setItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify(demoAttendance));
+      localStorage.setItem(STORAGE_KEYS.ENROLLMENTS, JSON.stringify(demoEnrollments));
       this.broadcastChange();
     }
+  }
+
+  // Backfill ownership and enrollments for existing local data
+  ensureOwnershipMigration() {
+    let changed = false;
+    const courses = this.getCourses();
+    const legacyOwnerMap = {
+      'CS101': { teacherId: 'u-teacher-1', teacherEmail: 'teacher@univ.edu', ownerKey: 'teacher_univ_edu' },
+      'ENG204': { teacherId: 'u-teacher-1', teacherEmail: 'teacher@univ.edu', ownerKey: 'teacher_univ_edu' },
+      'MTH201': { teacherId: 'u-teacher-2', teacherEmail: 'marcus@univ.edu', ownerKey: 'marcus_univ_edu' }
+    };
+    courses.forEach(c => {
+      if (!c.teacherId && legacyOwnerMap[c.code]) {
+        Object.assign(c, legacyOwnerMap[c.code]);
+        changed = true;
+      }
+      if (c.teacherEmail && c.ownerKey && !/[a-z_]/.test(c.ownerKey) || (c.ownerKey && c.ownerKey.startsWith('u-'))) {
+        const derived = String(c.teacherEmail).trim().toLowerCase().replace(/[.#$\[\]\/@]/g, '_');
+        if (derived && c.ownerKey !== derived) { c.ownerKey = derived; changed = true; }
+      }
+      if (!c.ownerKey && c.teacherEmail) {
+        c.ownerKey = String(c.teacherEmail).trim().toLowerCase().replace(/[.#$\[\]\/@]/g, '_');
+        changed = true;
+      }
+    });
+    if (changed) localStorage.setItem(STORAGE_KEYS.COURSES, JSON.stringify(courses));
+
+    let sessChanged = false;
+    const sessions = this.getSessions();
+    sessions.forEach(s => {
+      const course = courses.find(c => c.id === s.courseId);
+      if (course && (!s.teacherId || !s.ownerKey)) {
+        s.teacherId = s.teacherId || course.teacherId;
+        s.teacherEmail = s.teacherEmail || course.teacherEmail;
+        s.ownerKey = s.ownerKey || course.ownerKey;
+        sessChanged = true;
+      }
+    });
+    if (sessChanged) localStorage.setItem(STORAGE_KEYS.SESSIONS, JSON.stringify(sessions));
+
+    let attChanged = false;
+    const records = this.getAttendance();
+    records.forEach(r => {
+      const course = courses.find(c => c.id === r.courseId);
+      if (course && (!r.teacherId || !r.ownerKey)) {
+        r.teacherId = r.teacherId || course.teacherId;
+        r.teacherEmail = r.teacherEmail || course.teacherEmail;
+        r.ownerKey = r.ownerKey || course.ownerKey;
+        attChanged = true;
+      }
+    });
+    if (attChanged) localStorage.setItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify(records));
+
+    // Seed enrollments if missing
+    if (!localStorage.getItem(STORAGE_KEYS.ENROLLMENTS)) {
+      localStorage.setItem(STORAGE_KEYS.ENROLLMENTS, JSON.stringify({
+        'STU-2024-042': ['c-cs101', 'c-eng204'],
+        'STU-2024-001': ['c-cs101']
+      }));
+    }
+    // Ensure demo student has at least cs101 & eng204 if courses exist and enrollments empty for them
+    const enrollments = this.getEnrollments();
+    if (!enrollments['STU-2024-042'] || enrollments['STU-2024-042'].length === 0) {
+      const ids = courses.filter(c => c.id === 'c-cs101' || c.id === 'c-eng204').map(c => c.id);
+      if (ids.length) {
+        enrollments['STU-2024-042'] = ids;
+        localStorage.setItem(STORAGE_KEYS.ENROLLMENTS, JSON.stringify(enrollments));
+      }
+    }
+  }
+
+  // --- Role & Ownership Helpers ---
+  isAdminUser(user) {
+    return !!user && user.role === 'admin';
+  }
+
+  isCourseOwnedBy(course, user) {
+    if (!course || !user) return false;
+    if (this.isAdminUser(user)) return true;
+    if (user.role !== 'teacher') return false;
+    if (course.ownerKey && user.ownerKey && course.ownerKey === user.ownerKey) return true;
+    if (course.teacherId && user.id && course.teacherId === user.id) return true;
+    if (course.teacherEmail && user.email && course.teacherEmail.toLowerCase() === user.email.toLowerCase()) return true;
+    if (!course.teacherId && !course.teacherEmail && !course.ownerKey) {
+      // Legacy unowned course: allow claim only if instructor matches user name
+      return course.instructor && user.name && course.instructor.toLowerCase() === user.name.toLowerCase();
+    }
+    return false;
+  }
+
+  claimUnownedCoursesForTeacher(user) {
+    if (!user || user.role !== 'teacher') return [];
+    const courses = this.getCourses();
+    const claimed = [];
+    courses.forEach(c => {
+      if (!c.teacherId && !c.teacherEmail && !c.ownerKey && c.instructor && user.name &&
+          c.instructor.toLowerCase() === user.name.toLowerCase()) {
+        c.teacherId = user.id;
+        c.teacherEmail = user.email;
+        c.ownerKey = user.ownerKey || user.id;
+        claimed.push(c);
+      }
+    });
+    if (claimed.length) {
+      localStorage.setItem(STORAGE_KEYS.COURSES, JSON.stringify(courses));
+      this.broadcastChange();
+    }
+    return claimed;
+  }
+
+  getCoursesForUser(user) {
+    const all = this.getCourses();
+    if (!user) return all;
+    if (this.isAdminUser(user)) return all;
+    if (user.role === 'teacher') {
+      return all.filter(c => this.isCourseOwnedBy(c, user));
+    }
+    if (user.role === 'student') {
+      return this.getCoursesForStudent(user.studentId, user);
+    }
+    return [];
+  }
+
+  getSessionsForUser(user) {
+    const all = this.getSessions();
+    if (!user || this.isAdminUser(user)) return all;
+    const ownCourseIds = new Set(this.getCoursesForUser(user).map(c => c.id));
+    if (user.role === 'teacher') {
+      return all.filter(s => ownCourseIds.has(s.courseId) || (s.ownerKey && user.ownerKey && s.ownerKey === user.ownerKey) || (s.teacherId && s.teacherId === user.id));
+    }
+    if (user.role === 'student') {
+      return all.filter(s => ownCourseIds.has(s.courseId));
+    }
+    return [];
+  }
+
+  getAttendanceForUser(user) {
+    const all = this.getAttendance();
+    if (!user || this.isAdminUser(user)) return all;
+    const ownCourseIds = new Set(this.getCoursesForUser(user).map(c => c.id));
+    if (user.role === 'teacher') {
+      return all.filter(r => ownCourseIds.has(r.courseId) || (r.ownerKey && user.ownerKey && r.ownerKey === user.ownerKey) || (r.teacherId && r.teacherId === user.id));
+    }
+    if (user.role === 'student' && user.studentId) {
+      return this.getStudentAttendance(user.studentId);
+    }
+    return [];
+  }
+
+  // --- Enrollments ---
+  getEnrollments() {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEYS.ENROLLMENTS)) || {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  _saveEnrollments(enrollments) {
+    localStorage.setItem(STORAGE_KEYS.ENROLLMENTS, JSON.stringify(enrollments));
+  }
+
+  enrollStudent(studentId, courseId, studentName) {
+    if (!studentId || !courseId) return false;
+    const key = String(studentId).trim().toUpperCase();
+    const enrollments = this.getEnrollments();
+    const list = Array.isArray(enrollments[key]) ? enrollments[key] : [];
+    if (!list.includes(courseId)) {
+      list.push(courseId);
+      enrollments[key] = list;
+      this._saveEnrollments(enrollments);
+      this.broadcastChange();
+      return true;
+    }
+    return false;
+  }
+
+  getEnrolledCourseIds(studentId) {
+    if (!studentId) return [];
+    const key = String(studentId).trim().toUpperCase();
+    const enrollments = this.getEnrollments();
+    const ids = new Set(Array.isArray(enrollments[key]) ? enrollments[key] : []);
+    // Also include courses from student's attendance records
+    this.getStudentAttendance(studentId).forEach(r => { if (r.courseId) ids.add(r.courseId); });
+    return Array.from(ids);
+  }
+
+  getCoursesForStudent(studentId, user) {
+    if (!studentId) return [];
+    const enrolledIds = new Set(this.getEnrolledCourseIds(studentId));
+    return this.getCourses().filter(c => enrolledIds.has(c.id));
   }
 
   // --- Helpers ---
@@ -186,18 +431,35 @@ class AttendanceStore {
     return this.getCourses().find(c => c.id === courseId);
   }
 
+  deriveOwnerKeyForUser(user) {
+    if (!user) return 'unassigned';
+    if (user.email && (user.role === 'teacher' || user.role === 'admin')) {
+      return String(user.email).trim().toLowerCase().replace(/[.#$\[\]\/@]/g, '_');
+    }
+    return user.ownerKey || user.id || 'unassigned';
+  }
+
   createCourse(courseData) {
     const courses = this.getCourses();
+    const currentUser = (window.authManager && typeof window.authManager.getCurrentUser === 'function')
+      ? window.authManager.getCurrentUser()
+      : null;
+    const teacherEmail = courseData.teacherEmail || (currentUser ? currentUser.email : '');
+    const ownerKey = courseData.ownerKey || (teacherEmail ? String(teacherEmail).trim().toLowerCase().replace(/[.#$\[\]\/@]/g, '_') : (currentUser ? currentUser.ownerKey || currentUser.id : 'unassigned'));
     const newCourse = {
       id: 'c-' + Date.now().toString(36),
       code: courseData.code.trim().toUpperCase(),
       title: courseData.title.trim(),
-      instructor: courseData.instructor || 'Instructor',
+      instructor: courseData.instructor || (currentUser ? currentUser.name : 'Instructor'),
       schedule: courseData.schedule || 'TBD',
       room: courseData.room || 'Room 101',
       latitude: typeof courseData.latitude === 'number' && !Number.isNaN(courseData.latitude) ? courseData.latitude : 40.7128,
       longitude: typeof courseData.longitude === 'number' && !Number.isNaN(courseData.longitude) ? courseData.longitude : -74.0060,
-      geofenceRadius: typeof courseData.geofenceRadius === 'number' && courseData.geofenceRadius > 0 ? courseData.geofenceRadius : 75
+      geofenceRadius: typeof courseData.geofenceRadius === 'number' && courseData.geofenceRadius > 0 ? courseData.geofenceRadius : 75,
+      teacherId: courseData.teacherId || (currentUser ? currentUser.id : 'unassigned'),
+      teacherEmail: teacherEmail,
+      ownerKey: ownerKey,
+      createdAt: new Date().toISOString()
     };
     courses.push(newCourse);
     this._set(STORAGE_KEYS.COURSES, courses);
@@ -258,6 +520,7 @@ class AttendanceStore {
   mergeCloudCourses(cloudList, options = {}) {
     if (!Array.isArray(cloudList)) return false;
     const prune = !!options.prune;
+    const scopeOwnerKey = options.scopeOwnerKey || null;
     if (cloudList.length === 0 && !prune) return false;
     const courses = this.getCourses();
     const byId = new Map(courses.map(c => [c.id, c]));
@@ -286,9 +549,13 @@ class AttendanceStore {
 
     // Prune courses deleted from the cloud on other devices (cascades sessions & records)
     if (prune && incomingIds.size > 0) {
-      const prunedIds = courses.filter(c => !incomingIds.has(c.id)).map(c => c.id);
+      const prunedIds = courses.filter(c => {
+        if (incomingIds.has(c.id)) return false;
+        if (scopeOwnerKey) return c.ownerKey === scopeOwnerKey;
+        return true;
+      }).map(c => c.id);
       if (prunedIds.length > 0) {
-        const remainingCourses = courses.filter(c => incomingIds.has(c.id));
+        const remainingCourses = courses.filter(c => !prunedIds.includes(c.id));
         const remainingSessions = this.getSessions().filter(s => !prunedIds.includes(s.courseId));
         const remainingRecords = this.getAttendance().filter(r => !prunedIds.includes(r.courseId));
         localStorage.setItem(STORAGE_KEYS.COURSES, JSON.stringify(remainingCourses));
@@ -388,6 +655,11 @@ class AttendanceStore {
       }
     });
 
+    const course = this.getCourseById(courseId);
+    const currentUser = (window.authManager && typeof window.authManager.getCurrentUser === 'function')
+      ? window.authManager.getCurrentUser()
+      : null;
+
     // Generate random 4-digit PIN
     const code = Math.floor(1000 + Math.random() * 9000).toString();
     const now = new Date();
@@ -401,7 +673,10 @@ class AttendanceStore {
       startTime: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       durationMinutes: durationMinutes,
       expiresAt: expiresAt,
-      isActive: true
+      isActive: true,
+      teacherId: course ? (course.teacherId || (currentUser ? currentUser.id : null)) : (currentUser ? currentUser.id : null),
+      teacherEmail: course ? (course.teacherEmail || (currentUser ? currentUser.email : null)) : (currentUser ? currentUser.email : null),
+      ownerKey: course ? (course.ownerKey || (currentUser ? currentUser.ownerKey || currentUser.id : null)) : (currentUser ? currentUser.ownerKey || currentUser.id : null)
     };
 
     sessions.unshift(newSession);
@@ -491,6 +766,12 @@ class AttendanceStore {
       isActive: true,
       fromQr: true
     };
+    const qrCourse = this.getCourseById(resolvedCourseId);
+    if (qrCourse) {
+      sessionObj.teacherId = qrCourse.teacherId || null;
+      sessionObj.teacherEmail = qrCourse.teacherEmail || null;
+      sessionObj.ownerKey = qrCourse.ownerKey || qrCourse.teacherId || null;
+    }
 
     if (existingIdx === -1) {
       sessions.unshift(sessionObj);
@@ -590,6 +871,7 @@ class AttendanceStore {
     const timeRemainingSec = Math.floor((new Date(session.expiresAt).getTime() - now) / 1000);
     const status = timeRemainingSec < 120 ? 'Late' : 'Present';
 
+    const course = this.getCourseById(session.courseId);
     const newRecord = {
       id: 'att-' + Date.now().toString(36) + '-' + Math.random().toString(36).substr(2, 4),
       sessionId: session.id,
@@ -598,7 +880,10 @@ class AttendanceStore {
       studentName: trimmedName,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       date: session.date,
-      status: status
+      status: status,
+      teacherId: session.teacherId || (course ? course.teacherId : null) || null,
+      teacherEmail: session.teacherEmail || (course ? course.teacherEmail : null) || null,
+      ownerKey: session.ownerKey || (course ? course.ownerKey : null) || null
     };
     if (typeof latitude === 'number' && typeof longitude === 'number') {
       newRecord.latitude = latitude;
@@ -607,8 +892,8 @@ class AttendanceStore {
 
     allAttendance.unshift(newRecord);
     this._set(STORAGE_KEYS.ATTENDANCE, allAttendance);
-
-    const course = this.getCourseById(session.courseId);
+    // Enroll student into this course on check-in so enrolled courses stay in sync
+    this.enrollStudent(trimmedId, session.courseId, trimmedName);
 
     return {
       success: true,
