@@ -49,6 +49,12 @@ A gorgeous, fast, and intuitive student attendance web application built with **
   - `ownerIndex/{ownerKey}`: admin-only index of all teachers' spaces.
 - **Legacy Migration:** When a teacher logs in, matching `attendanceHub/v1` courses/sessions are automatically migrated to their isolated v2 owner subtree.
 - **In-App Rules Viewer:** Click **Cloud Sync** in the navbar to view status and copy the complete v2 rules from `firebase.rules.json`.
+
+#### Firebase Console Setup (Required for Cloud Sync)
+1. **Authentication** → Get Started → **Sign-in method**: enable **Email/Password** and **Anonymous**.
+2. **Realtime Database** → **Rules**: paste the full contents of `firebase.rules.json` (v2 isolated rules) and click **Publish**.
+3. Refresh the app and log in. On first login, demo accounts are auto-created in Firebase Auth and v1 data is migrated to each teacher's isolated v2 space.
+4. **Admin email:** rules treat `admin@univ.edu` as the bootstrap admin. Replace it with your production admin email (or set `role: "admin"` on the user's `/attendanceHub/v2/users/{uid}` node).
 - **QR URL Auto-Check-In:** Scanning the projector QR with a phone camera opens the app with `?course=...&code=...` prefilled and opens Fast Guest Check-in automatically if not signed in.
 
 ### 🚀 Phase 3 Enhanced Features
