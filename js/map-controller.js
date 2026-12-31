@@ -213,10 +213,22 @@ class MapController {
     const container = document.getElementById('teacher-map-container');
     if (!container) return;
     const store = window.attendanceStore;
-    const course = store.getCourseById(courseId) || store.getCourses()[0];
+    const user = window.authManager ? window.authManager.getCurrentUser() : null;
+    const scopedCourses = store.getCoursesForUser ? store.getCoursesForUser(user) : store.getCourses();
+    const course = store.getCourseById(courseId) || scopedCourses[0];
     if (!course) {
       this.destroyTeacherMap();
       this.currentTeacherCourseId = null;
+      container.innerHTML = '';
+      return;
+    }
+    if (user && store.isCourseOwnedBy && !store.isCourseOwnedBy(course, user)) {
+      this.destroyTeacherMap();
+      this.currentTeacherCourseId = null;
+      container.innerHTML = '';
+      return;
+    }
+    if (user && store.isAdminUser && !store.isAdminUser(user) && !store.isCourseOwnedBy(course, user)) {
       container.innerHTML = '';
       return;
     }
@@ -331,6 +343,12 @@ class MapController {
   }
 
   saveCourseLocation(courseId) {
+    const user = window.authManager ? window.authManager.getCurrentUser() : null;
+    const courseToEdit = window.attendanceStore.getCourseById(courseId);
+    if (user && courseToEdit && window.attendanceStore.isCourseOwnedBy && !window.attendanceStore.isCourseOwnedBy(courseToEdit, user)) {
+      if (window.app) window.app.showToast('You do not have permission to edit this course location.', 'error');
+      return;
+    }
     const lat = parseFloat(document.getElementById('course-lat-input')?.value);
     const lng = parseFloat(document.getElementById('course-lng-input')?.value);
     const radius = parseInt(document.getElementById('course-radius-input')?.value, 10) || 75;
@@ -399,12 +417,20 @@ class MapController {
     const container = document.getElementById('student-map-container');
     if (!container) return;
     const store = window.attendanceStore;
-    const courses = store.getCourses();
-    const course = (courseId && store.getCourseById(courseId)) || courses[0];
+    const user = window.authManager ? window.authManager.getCurrentUser() : null;
+    const studentId = user ? user.studentId : null;
+    const enrolledCourses = store.getCoursesForStudent
+      ? store.getCoursesForStudent(studentId, user)
+      : store.getCourses();
+    let course = (courseId && store.getCourseById(courseId)) || enrolledCourses[0];
+    // Allow a pending QR course if not yet enrolled
+    if (course && user && user.role === 'student' && studentId && !enrolledCourses.some(c => c.id === course.id) && !(window.studentController && window.studentController.pendingQr && window.studentController.pendingQr.course === course.id)) {
+      course = enrolledCourses[0] || null;
+    }
     if (!course) {
       this.destroyStudentMap();
       this.currentStudentCourseId = null;
-      container.innerHTML = '';
+      container.innerHTML = `<div style="padding: 1rem; text-align: center; color: var(--text-muted); font-size: 0.85rem;">No enrolled courses yet. Scan a class QR or enter the PIN to enroll and see classroom range.</div>`;
       return;
     }
 
