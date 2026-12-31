@@ -425,18 +425,9 @@ class AttendanceStore {
     const base = (typeof window !== 'undefined' && window.location)
       ? `${window.location.origin}${window.location.pathname}`
       : '';
-    let url = `${base}?course=${encodeURIComponent(session.courseId)}&code=${encodeURIComponent(session.code)}&sid=${encodeURIComponent(session.id)}&exp=${expMs}&sig=${sig}`;
-    // If Cloud Sync is active on teacher device, embed compact Firebase config so student phones auto-connect
-    if (window.cloudSync && typeof window.cloudSync.isConnected === 'function' && window.cloudSync.isConnected()) {
-      const cfg = window.cloudSync.getConfig();
-      const token = cfg && typeof window.cloudSync.encodeCompactConfigForUrl === 'function'
-        ? window.cloudSync.encodeCompactConfigForUrl(cfg)
-        : '';
-      if (token && (url.length + token.length + 5) <= 270) {
-        url += `#fb=${token}`;
-      }
-    }
-    return url;
+    // Keep QR URL compact (V5-M) for reliable projection scanning.
+    // Firebase Cloud Sync config is globally embedded in js/firebase-config.js for all devices.
+    return `${base}?course=${encodeURIComponent(session.courseId)}&code=${encodeURIComponent(session.code)}&sid=${encodeURIComponent(session.id)}&exp=${expMs}&sig=${sig}`;
   }
 
   adoptSessionFromQr(payload = {}) {
