@@ -1,10 +1,12 @@
 /**
  * Firebase Cloud Sync Engine - AttendanceHub
- * Real-time cross-device sync using Firebase Realtime Database (v10 modular SDK via CDN)
+ * Real-time cross-device sync using Firebase Realtime Database (v2 per-owner isolated tree)
+ * + Firebase Authentication (Email/Password for teachers & students, Anonymous for guests)
  * with offline-first localStorage fallback and BroadcastChannel same-browser sync.
  */
 
-const CLOUD_ROOT = 'attendanceHub/v1';
+const CLOUD_ROOT = 'attendanceHub/v2';
+const CLOUD_LEGACY_ROOT = 'attendanceHub/v1';
 const CLOUD_CONFIG_STORAGE_KEY = 'attendance_firebase_config';
 const CLOUD_DISABLED_KEY = 'attendance_cloud_disabled';
 const FIREBASE_SDK_BASE = 'https://www.gstatic.com/firebasejs/10.14.1';
@@ -12,9 +14,66 @@ const FIREBASE_SDK_BASE = 'https://www.gstatic.com/firebasejs/10.14.1';
 const FIREBASE_RULES_SNIPPET = `{
   "rules": {
     "attendanceHub": {
+      "v2": {
+        "users": {
+          "$uid": {
+            ".read": "auth != null && (auth.uid === $uid || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')",
+            ".write": "auth != null && (auth.token.email === 'admin@univ.edu' || (auth.uid === $uid && (!data.exists() && (newData.child('role').val() === 'teacher' || newData.child('role').val() === 'student' || (newData.child('role').val() === 'admin' && auth.token.email === 'admin@univ.edu')) || (data.exists() && newData.child('role').val() === data.child('role').val()))))"
+          }
+        },
+        "ownerIndex": {
+          ".read": "auth != null && (auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')",
+          "$ownerKey": {
+            ".write": "auth != null && ((!data.exists() && newData.child('email').val() === auth.token.email) || (data.exists() && data.child('email').val() === auth.token.email) || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')"
+          }
+        },
+        "owners": {
+          "$ownerKey": {
+            ".read": "auth != null && (root.child('attendanceHub/v2/owners').child($ownerKey).child('email').val() === auth.token.email || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')",
+            ".write": "auth != null && ((!data.exists() && newData.child('email').val() === auth.token.email) || (data.exists() && data.child('email').val() === auth.token.email) || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')",
+            "courses": {
+              "$courseId": {
+                ".read": "auth != null && root.child('attendanceHub/v2/enrollments').child(auth.uid).child($courseId).exists()"
+              }
+            },
+            "sessions": {
+              "$sessionId": {
+                "records": {
+                  "$studentKey": {
+                    ".read": "auth != null && (!data.exists() || data.child('authUid').val() === auth.uid || data.child('studentId').val() === root.child('attendanceHub/v2/users').child(auth.uid).child('studentId').val())",
+                    ".write": "auth != null && !data.exists() && newData.child('authUid').val() === auth.uid && newData.child('sessionId').val() === $sessionId && root.child('attendanceHub/v2/owners').child($ownerKey).child('sessions').child($sessionId).child('isActive').val() === true && newData.child('courseId').val() === root.child('attendanceHub/v2/owners').child($ownerKey).child('sessions').child($sessionId).child('courseId').val()"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "activeCodes": {
+          "$code": {
+            ".read": "auth != null",
+            ".write": "auth != null && ((newData.exists() && root.child('attendanceHub/v2/owners').child(newData.child('ownerKey').val()).child('email').val() === auth.token.email) || (data.exists() && root.child('attendanceHub/v2/owners').child(data.child('ownerKey').val()).child('email').val() === auth.token.email) || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')"
+          }
+        },
+        "enrollments": {
+          "$uid": {
+            ".read": "auth != null && (auth.uid === $uid || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')",
+            ".write": "auth != null && (auth.uid === $uid || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')"
+          }
+        },
+        "studentHistory": {
+          "$uid": {
+            ".read": "auth != null && (auth.uid === $uid || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')",
+            ".write": "auth != null && (auth.uid === $uid || auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')"
+          }
+        },
+        "meta": {
+          ".read": "auth != null",
+          ".write": "auth != null"
+        }
+      },
       "v1": {
-        ".read": true,
-        ".write": true
+        ".read": "auth != null && (auth.token.email === 'admin@univ.edu' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'teacher' || root.child('attendanceHub/v2/users').child(auth.uid).child('role').val() === 'admin')",
+        ".write": false
       }
     }
   }
@@ -25,12 +84,20 @@ class CloudSyncManager {
     this.sdk = null;
     this.sdkApp = null;
     this.db = null;
+    this.auth = null;
+    this.fbUser = null;
     this.config = null;
     this.status = 'local'; // 'local' | 'connecting' | 'connected' | 'error'
     this.statusMessage = 'Local Mode (browser only)';
     this.lastError = null;
+    this.lastAuthError = null;
+    this.authDisabled = false;
     this.unsubs = [];
+    this.ownerSubs = new Map();
+    this.activeSubKey = null;
     this._connectPromise = null;
+    this._authPromise = null;
+    this._migratedOwners = new Set();
 
     // Same-browser cross-tab instant sync via BroadcastChannel
     this.channel = (typeof BroadcastChannel !== 'undefined')
@@ -50,14 +117,58 @@ class CloudSyncManager {
         this.connect(this.getConfig()).catch(() => {});
       }
     });
+
+    window.addEventListener('auth-state-changed', () => {
+      if (this.isConnected() && this.auth) {
+        this.handleAuthChange().catch((err) => console.warn('Firebase auth sync failed:', err));
+      }
+    });
   }
 
   sanitizeKey(str) {
-    return String(str || '').trim().replace(/[.#$\[\]\/]/g, '_');
+    return String(str || '').trim().replace(/[.#$\[\]\/@]/g, '_');
   }
 
   sanitizeStudentKey(studentId) {
     return this.sanitizeKey(String(studentId || '').trim().toUpperCase());
+  }
+
+  getCurrentLocalUser() {
+    return (window.authManager && typeof window.authManager.getCurrentUser === 'function')
+      ? window.authManager.getCurrentUser()
+      : null;
+  }
+
+  getOwnerKeyForUser(user) {
+    if (!user) return 'unassigned';
+    if (user.email && (user.role === 'teacher' || user.role === 'admin')) {
+      return this.sanitizeKey(String(user.email).trim().toLowerCase());
+    }
+    return this.sanitizeKey(user.ownerKey || user.id || 'unassigned');
+  }
+
+  async ensureOwnerNode(ownerKey, localUser) {
+    if (!this.isConnected() || !this.sdk || !this.db) return;
+    const user = localUser || this.getCurrentLocalUser();
+    if (!user || !user.email) return;
+    const key = this.sanitizeKey(ownerKey);
+    try {
+      await this.sdk.update(this.sdk.ref(this.db, `${CLOUD_ROOT}/owners/${key}`), {
+        ownerKey: ownerKey,
+        email: String(user.email).trim().toLowerCase(),
+        name: user.name || '',
+        role: user.role || 'teacher',
+        updatedAt: Date.now()
+      });
+    } catch (err) {
+      console.warn('ensureOwnerNode failed:', err);
+    }
+  }
+
+  getFirebaseUid() {
+    if (this.fbUser && this.fbUser.uid) return this.fbUser.uid;
+    if (this.auth && this.auth.currentUser && this.auth.currentUser.uid) return this.auth.currentUser.uid;
+    return null;
   }
 
   normalizeConfig(raw) {
@@ -93,11 +204,8 @@ class CloudSyncManager {
   encodeCompactConfigForUrl(cfg) {
     const normalized = this.normalizeConfig(cfg);
     if (!normalized) return '';
-    // Ultra-compact payload for QR codes: only databaseURL (and projectId if short)
     const compact = { u: normalized.databaseURL };
-    if (normalized.projectId && normalized.projectId.length <= 24) {
-      compact.p = normalized.projectId;
-    }
+    if (normalized.projectId && normalized.projectId.length <= 24) compact.p = normalized.projectId;
     const json = JSON.stringify(compact);
     if (typeof btoa === 'function' && typeof TextEncoder !== 'undefined') {
       try {
@@ -168,7 +276,6 @@ class CloudSyncManager {
   }
 
   getConfig() {
-    // URL-embedded Firebase config (e.g. from scanned teacher QR / sync link) takes precedence
     const fromUrl = this.getUrlConfig();
     if (fromUrl) {
       try {
@@ -203,16 +310,6 @@ class CloudSyncManager {
     return this.connect(cfg);
   }
 
-  async ensureConnected() {
-    if (this.isConnected()) return true;
-    const cfg = this.getConfig();
-    if (!cfg) return false;
-    if (this._connectPromise) {
-      return this._connectPromise.catch(() => false);
-    }
-    return this.connect(cfg).catch(() => false);
-  }
-
   isConfigured() {
     return !!this.getConfig();
   }
@@ -227,9 +324,10 @@ class CloudSyncManager {
       message: this.statusMessage,
       configured: this.isConfigured(),
       connected: this.isConnected(),
-      error: this.lastError,
+      error: this.lastError || this.lastAuthError,
       projectId: this.config ? this.config.projectId : null,
-      databaseURL: this.config ? this.config.databaseURL : null
+      databaseURL: this.config ? this.config.databaseURL : null,
+      firebaseUid: this.getFirebaseUid()
     };
   }
 
@@ -260,14 +358,19 @@ class CloudSyncManager {
   }
 
   cleanupSubscriptions() {
-    if (this.sdk && this.db) {
+    if (this.sdk) {
       for (const unsub of this.unsubs) {
-        try {
-          unsub();
-        } catch (e) {}
+        try { unsub(); } catch (e) {}
+      }
+      for (const entry of this.ownerSubs.values()) {
+        for (const unsub of entry.unsubs) {
+          try { unsub(); } catch (e) {}
+        }
       }
     }
     this.unsubs = [];
+    this.ownerSubs.clear();
+    this.activeSubKey = null;
   }
 
   async connect(rawConfig) {
@@ -279,7 +382,6 @@ class CloudSyncManager {
       throw err;
     }
 
-    // Reuse existing connection if same databaseURL
     if (this.isConnected() && this.config && this.config.databaseURL === cfg.databaseURL) {
       return true;
     }
@@ -289,11 +391,18 @@ class CloudSyncManager {
     this._connectPromise = (async () => {
       this.cleanupSubscriptions();
       this.lastError = null;
+      this.lastAuthError = null;
       this.setStatus('connecting', 'Connecting to Firebase Cloud Sync...');
 
       try {
         const appMod = await import(`${FIREBASE_SDK_BASE}/firebase-app.js`);
         const dbMod = await import(`${FIREBASE_SDK_BASE}/firebase-database.js`);
+        let authMod = null;
+        try {
+          authMod = await import(`${FIREBASE_SDK_BASE}/firebase-auth.js`);
+        } catch (e) {
+          console.warn('Firebase Auth SDK unavailable:', e);
+        }
 
         if (this.sdkApp && appMod.deleteApp) {
           try { await appMod.deleteApp(this.sdkApp); } catch (e) {}
@@ -310,20 +419,25 @@ class CloudSyncManager {
         if (cfg.appId) appCfg.appId = cfg.appId;
         const app = appMod.initializeApp(appCfg, appName);
         const database = dbMod.getDatabase(app);
-
-        // Verify read & write connectivity using configured rules
-        await dbMod.get(dbMod.ref(database, `${CLOUD_ROOT}/courses`));
-        await dbMod.set(dbMod.ref(database, `${CLOUD_ROOT}/meta/ping`), {
-          ts: Date.now(),
-          projectId: cfg.projectId || ''
-        });
+        let auth = null;
+        if (authMod && authMod.getAuth) {
+          auth = authMod.getAuth(app);
+          try {
+            if (authMod.setPersistence && authMod.browserLocalPersistence) {
+              await authMod.setPersistence(auth, authMod.browserLocalPersistence).catch(() => {});
+            }
+          } catch (e) {}
+        }
 
         this.sdkApp = app;
         this.db = database;
+        this.auth = auth;
+        this.fbUser = auth && auth.currentUser ? auth.currentUser : null;
         this.config = cfg;
         this.sdk = {
           appMod,
           dbMod,
+          authMod,
           ref: dbMod.ref,
           onValue: dbMod.onValue,
           get: dbMod.get,
@@ -332,22 +446,32 @@ class CloudSyncManager {
           remove: dbMod.remove
         };
 
-        this.subscribeCourses();
-        this.subscribeSessions();
+        if (authMod && authMod.onAuthStateChanged && auth) {
+          const unsubAuth = authMod.onAuthStateChanged(auth, (fbUser) => {
+            this.fbUser = fbUser || null;
+            if (fbUser) {
+              this.onFirebaseAuthReady(fbUser).catch((err) => {
+                console.warn('Firebase auth-ready subscription failed:', err);
+              });
+            }
+          });
+          this.unsubs.push(unsubAuth);
+        }
 
         this.setStatus('connected', `Live Cloud Sync (${cfg.projectId || 'Firebase'})`);
 
-        if (window.authManager && window.authManager.isTeacher()) {
-          this.refreshTeacherSubscriptions();
-          // Ensure any currently active local session is published to cloud
-          if (window.attendanceStore) {
-            const activeLocal = window.attendanceStore.getSessions().find(
-              s => s.isActive && new Date(s.expiresAt).getTime() > Date.now()
-            );
-            if (activeLocal) {
-              this.publishSession(activeLocal).catch(() => {});
-            }
-          }
+        const localUser = this.getCurrentLocalUser();
+        if (auth && localUser && !this.fbUser) {
+          await this.ensureFirebaseAuth().catch((err) => {
+            this.lastAuthError = err && err.message ? err.message : 'Firebase Auth failed';
+            this.setStatus('error', `Cloud Auth error: ${this.lastAuthError}`);
+            console.warn('Firebase Auth sign-in on connect failed:', this.lastAuthError);
+          });
+        } else if (localUser && this.fbUser) {
+          await this.onFirebaseAuthReady(this.fbUser).catch(() => {});
+        } else if (!auth || !authMod) {
+          // Legacy/test mode without Auth SDK
+          this.subscribeAllOwnersForAdminOrLegacy();
         }
 
         return true;
@@ -355,6 +479,7 @@ class CloudSyncManager {
         this.lastError = (err && err.message) ? err.message : 'Firebase connection failed';
         this.sdk = null;
         this.db = null;
+        this.auth = null;
         this.config = cfg;
         this.setStatus('error', `Cloud Sync error: ${this.lastError}`);
         throw err;
@@ -390,6 +515,8 @@ class CloudSyncManager {
     }
     this.sdkApp = null;
     this.db = null;
+    this.auth = null;
+    this.fbUser = null;
     this.sdk = null;
     this.config = null;
     this.lastError = null;
@@ -397,32 +524,283 @@ class CloudSyncManager {
     return false;
   }
 
-  // --- Real-Time Subscriptions ---
-  subscribeCourses() {
+  // --- Firebase Authentication ---
+  async ensureFirebaseAuth() {
+    if (!this.auth || !this.sdk || !this.sdk.authMod) return true;
+    const authMod = this.sdk.authMod;
+    if (this.fbUser || (this.auth.currentUser && this.auth.currentUser.uid)) {
+      this.fbUser = this.fbUser || this.auth.currentUser;
+      return true;
+    }
+    const user = this.getCurrentLocalUser();
+    if (!user || !user.email) return false;
+    if (this._authPromise) return this._authPromise;
+
+    this._authPromise = (async () => {
+      const password = (window.authManager && typeof window.authManager.getPasswordForUser === 'function' && window.authManager.getPasswordForUser(user.email)) || null;
+      if (!password) return false;
+      let cred = null;
+      try {
+        cred = await authMod.signInWithEmailAndPassword(this.auth, user.email, password);
+      } catch (err) {
+        const code = String(err && err.code || '');
+        const msg = String(err && err.message || '');
+        const canCreate = code.includes('user-not-found') || code.includes('invalid-credential') || code.includes('wrong-password') || msg.includes('INVALID_LOGIN_CREDENTIALS');
+        if (canCreate) {
+          try {
+            cred = await authMod.createUserWithEmailAndPassword(this.auth, user.email, password);
+          } catch (err2) {
+            this.lastAuthError = err2 && err2.message ? err2.message : 'Firebase Auth registration failed';
+            throw err2;
+          }
+        } else {
+          this.lastAuthError = msg || 'Firebase Auth failed';
+          throw err;
+        }
+      }
+      if (cred && cred.user) {
+        this.fbUser = cred.user;
+        if (window.authManager && typeof window.authManager.refreshOwnerKey === 'function') {
+          window.authManager.refreshOwnerKey();
+        }
+        await this.onFirebaseAuthReady(cred.user);
+      }
+      return !!this.fbUser;
+    })().finally(() => { this._authPromise = null; });
+
+    return this._authPromise;
+  }
+
+  async ensureFirebaseGuestAuth() {
+    if (!this.auth || !this.sdk || !this.sdk.authMod) return true;
+    if (this.fbUser || (this.auth.currentUser && this.auth.currentUser.uid)) return true;
+    const authMod = this.sdk.authMod;
+    if (!authMod.signInAnonymously) return false;
+    try {
+      const cred = await authMod.signInAnonymously(this.auth);
+      if (cred && cred.user) {
+        this.fbUser = cred.user;
+        return true;
+      }
+    } catch (err) {
+      this.lastAuthError = err && err.message ? err.message : 'Anonymous Auth failed';
+      console.warn('Guest anonymous auth failed:', this.lastAuthError);
+    }
+    return false;
+  }
+
+  async signOutFirebaseAuth() {
+    this.cleanupSubscriptions();
+    this.fbUser = null;
+    if (this.auth && this.sdk && this.sdk.authMod && this.sdk.authMod.signOut) {
+      try { await this.sdk.authMod.signOut(this.auth); } catch (e) {}
+    }
+  }
+
+  async handleAuthChange() {
+    if (!this.isConnected()) return;
+    const localUser = this.getCurrentLocalUser();
+    if (!localUser) {
+      await this.signOutFirebaseAuth();
+      return;
+    }
+    if (this.auth && this.sdk && this.sdk.authMod) {
+      // If Firebase Auth already has a different user, sign out and sign in as new local user
+      if (this.auth.currentUser && this.fbUser && this.fbUser.email && localUser.email &&
+          this.fbUser.email.toLowerCase() !== localUser.email.toLowerCase()) {
+        try { await this.sdk.authMod.signOut(this.auth); } catch (e) {}
+        this.fbUser = null;
+      }
+      await this.ensureFirebaseAuth().catch((err) => {
+        this.lastAuthError = err && err.message ? err.message : 'Firebase Auth failed';
+        this.setStatus('error', `Cloud Auth error: ${this.lastAuthError}`);
+      });
+    } else {
+      await this.onFirebaseAuthReady(this.fbUser || { uid: localUser.ownerKey || localUser.id, email: localUser.email });
+    }
+  }
+
+  async writeUserProfile(uid, localUser) {
+    if (!uid || !this.isConnected()) return;
+    const role = localUser.role === 'admin' ? 'admin' : (localUser.role === 'teacher' ? 'teacher' : 'student');
+    const profile = {
+      uid,
+      name: localUser.name || '',
+      email: localUser.email || '',
+      role,
+      studentId: localUser.studentId || null,
+      ownerKey: uid,
+      updatedAt: Date.now()
+    };
+    try {
+      await this.sdk.set(this.sdk.ref(this.db, `${CLOUD_ROOT}/users/${this.sanitizeKey(uid)}`), profile);
+    } catch (err) {
+      console.warn('Could not write user profile:', err);
+    }
+  }
+
+  async writeOwnerIndex(ownerKey, localUser) {
+    if (!ownerKey || !this.isConnected() || !localUser || (localUser.role !== 'teacher' && localUser.role !== 'admin')) return;
+    try {
+      await this.sdk.set(this.sdk.ref(this.db, `${CLOUD_ROOT}/ownerIndex/${this.sanitizeKey(ownerKey)}`), {
+        ownerKey: ownerKey,
+        name: localUser.name || '',
+        email: String(localUser.email || '').trim().toLowerCase(),
+        role: localUser.role || 'teacher',
+        updatedAt: Date.now()
+      });
+    } catch (err) {
+      console.warn('Could not write owner index:', err);
+    }
+  }
+
+  syncLocalOwnershipToUid(uid, localUser) {
+    if (!localUser || !window.attendanceStore) return;
+    const oldKey = localUser.ownerKey || localUser.id;
+    const newKey = this.getOwnerKeyForUser(localUser);
+    if (!newKey || oldKey === newKey) return;
+    const courses = window.attendanceStore.getCourses();
+    let changed = false;
+    courses.forEach(c => {
+      const owned = c.ownerKey === oldKey || c.teacherId === localUser.id || (c.teacherEmail && localUser.email && c.teacherEmail.toLowerCase() === localUser.email.toLowerCase());
+      if (owned && c.ownerKey !== newKey) {
+        c.ownerKey = newKey;
+        if (!c.teacherId) c.teacherId = localUser.id;
+        if (!c.teacherEmail) c.teacherEmail = localUser.email;
+        changed = true;
+      }
+    });
+    if (changed) {
+      localStorage.setItem('attendance_courses', JSON.stringify(courses));
+    }
+    const sessions = window.attendanceStore.getSessions();
+    let sChanged = false;
+    sessions.forEach(s => {
+      if (s.ownerKey === oldKey) { s.ownerKey = newKey; sChanged = true; }
+    });
+    if (sChanged) localStorage.setItem('attendance_sessions', JSON.stringify(sessions));
+    const records = window.attendanceStore.getAttendance();
+    let rChanged = false;
+    records.forEach(r => {
+      if (r.ownerKey === oldKey) { r.ownerKey = newKey; rChanged = true; }
+    });
+    if (rChanged) localStorage.setItem('attendance_records', JSON.stringify(records));
+    if (changed || sChanged || rChanged) window.attendanceStore.broadcastChange();
+  }
+
+  async onFirebaseAuthReady(fbUser) {
+    if (!fbUser || !fbUser.uid) return;
+    this.fbUser = fbUser;
+    const localUser = this.getCurrentLocalUser();
+    if (localUser) {
+      if (window.authManager && typeof window.authManager.refreshOwnerKey === 'function') {
+        window.authManager.refreshOwnerKey();
+      }
+      this.syncLocalOwnershipToUid(fbUser.uid, localUser);
+      await this.writeUserProfile(fbUser.uid, localUser);
+      if (localUser.role === 'teacher' || localUser.role === 'admin') {
+        const ownerKey = this.getOwnerKeyForUser(localUser);
+        await this.ensureOwnerNode(ownerKey, localUser);
+        await this.writeOwnerIndex(ownerKey, localUser);
+      }
+      if (localUser.role === 'student' && localUser.studentId) {
+        await this.seedStudentEnrollmentsToCloud(fbUser.uid, localUser);
+      }
+    }
+    await this.subscribeForCurrentUser();
+  }
+
+  async seedStudentEnrollmentsToCloud(uid, localUser) {
+    if (!this.isConnected() || !this.sdk || !window.attendanceStore || !localUser || !localUser.studentId) return;
+    try {
+      const localEnrolledIds = window.attendanceStore.getEnrolledCourseIds(localUser.studentId);
+      for (const cid of localEnrolledIds) {
+        const course = window.attendanceStore.getCourseById(cid);
+        if (!course) continue;
+        const ownerKey = course.ownerKey || course.teacherId || 'unassigned';
+        try {
+          await this.sdk.update(
+            this.sdk.ref(this.db, `${CLOUD_ROOT}/enrollments/${this.sanitizeKey(uid)}/${this.sanitizeKey(cid)}`),
+            {
+              courseId: cid,
+              ownerKey: ownerKey,
+              courseCode: course.code || '',
+              courseTitle: course.title || '',
+              courseName: course.title || '',
+              studentId: localUser.studentId,
+              studentName: localUser.name || '',
+              updatedAt: Date.now()
+            }
+          );
+        } catch (e) {}
+      }
+    } catch (e) {}
+  }
+
+  subscribeAllOwnersForAdminOrLegacy() {
+    // Fallback when Auth SDK is unavailable (legacy/test). Attempts v2 root read if rules permit.
     if (!this.sdk || !this.db) return;
-    const coursesRef = this.sdk.ref(this.db, `${CLOUD_ROOT}/courses`);
-    const unsub = this.sdk.onValue(coursesRef, (snapshot) => {
+    const localUser = this.getCurrentLocalUser();
+    if (!localUser) return;
+    const key = localUser.role === 'admin' ? '__admin__' : (localUser.ownerKey || localUser.id);
+    this.subscribeOwnerData(key, { isAdmin: localUser.role === 'admin', localUser });
+  }
+
+  async subscribeForCurrentUser() {
+    if (!this.sdk || !this.db) return;
+    const localUser = this.getCurrentLocalUser();
+    const uid = this.getFirebaseUid();
+    if (!localUser) {
+      this.cleanupSubscriptions();
+      return;
+    }
+
+    if (localUser.role === 'admin') {
+      await this.subscribeAdminData(uid);
+    } else if (localUser.role === 'teacher') {
+      const ownerKey = this.getOwnerKeyForUser(localUser);
+      await this.ensureOwnerNode(ownerKey, localUser);
+      await this.writeOwnerIndex(ownerKey, localUser);
+      await this.migrateLegacyDataIfNeeded(ownerKey, localUser);
+      this.subscribeOwnerData(ownerKey, { isAdmin: false, localUser });
+      // Push any local owned courses that may not yet exist in cloud
+      await this.pushOwnDataIfCloudEmpty(ownerKey, localUser);
+    } else if (localUser.role === 'student') {
+      await this.subscribeStudentData(uid || localUser.ownerKey || localUser.id, localUser);
+    }
+  }
+
+  subscribeOwnerData(ownerKey, { isAdmin = false, localUser = null } = {}) {
+    const key = this.sanitizeKey(ownerKey);
+    if (this.activeSubKey === key) return; // already subscribed
+    this.cleanupSubscriptions();
+    this.activeSubKey = key;
+
+    if (!this.sdk || !this.db) return;
+
+    const coursesRef = this.sdk.ref(this.db, `${CLOUD_ROOT}/owners/${key}/courses`);
+    const unsubCourses = this.sdk.onValue(coursesRef, (snapshot) => {
       const val = snapshot.val() || {};
       const list = Object.values(val);
       if (list.length === 0) {
-        if (window.authManager && window.authManager.isTeacher() && window.attendanceStore && window.attendanceStore.getCourses().length > 0) {
-          this.pushLocalDataToCloud().catch(() => {});
+        if (!isAdmin && localUser && window.attendanceStore) {
+          const localOwned = window.attendanceStore.getCoursesForUser(localUser);
+          if (localOwned.length > 0) {
+            localOwned.forEach(c => this.publishCourse(c).catch(() => {}));
+          }
         }
         return;
       }
       if (window.attendanceStore) {
-        window.attendanceStore.mergeCloudCourses(list, { prune: true });
+        window.attendanceStore.mergeCloudCourses(list, { prune: true, scopeOwnerKey: ownerKey });
       }
     }, (err) => {
       console.warn('Firebase courses listener error:', err);
     });
-    this.unsubs.push(unsub);
-  }
+    this.unsubs.push(unsubCourses);
 
-  subscribeSessions() {
-    if (!this.sdk || !this.db) return;
-    const sessionsRef = this.sdk.ref(this.db, `${CLOUD_ROOT}/sessions`);
-    const unsub = this.sdk.onValue(sessionsRef, (snapshot) => {
+    const sessionsRef = this.sdk.ref(this.db, `${CLOUD_ROOT}/owners/${key}/sessions`);
+    const unsubSessions = this.sdk.onValue(sessionsRef, (snapshot) => {
       const val = snapshot.val() || {};
       const list = Object.values(val);
       if (window.attendanceStore) {
@@ -431,13 +809,187 @@ class CloudSyncManager {
     }, (err) => {
       console.warn('Firebase sessions listener error:', err);
     });
-    this.unsubs.push(unsub);
+    this.unsubs.push(unsubSessions);
+  }
+
+  async subscribeAdminData(adminUid) {
+    if (!this.sdk || !this.db) return;
+    this.cleanupSubscriptions();
+    this.activeSubKey = '__admin__';
+
+    const indexRef = this.sdk.ref(this.db, `${CLOUD_ROOT}/ownerIndex`);
+    const unsubIndex = this.sdk.onValue(indexRef, (snapshot) => {
+      const val = snapshot.val() || {};
+      const owners = Object.keys(val);
+      // Also include admin's own uid
+      if (adminUid && !owners.includes(adminUid)) owners.push(adminUid);
+      owners.forEach((ownerKey) => {
+        if (!ownerKey || this.ownerSubs.has(ownerKey)) return;
+        const entry = { unsubs: [] };
+        this.ownerSubs.set(ownerKey, entry);
+        const key = this.sanitizeKey(ownerKey);
+        const coursesRef = this.sdk.ref(this.db, `${CLOUD_ROOT}/owners/${key}/courses`);
+        entry.unsubs.push(this.sdk.onValue(coursesRef, (snap) => {
+          const list = Object.values(snap.val() || {});
+          if (list.length && window.attendanceStore) {
+            window.attendanceStore.mergeCloudCourses(list, { prune: false });
+          }
+        }, (err) => console.warn('Admin courses listener error:', err)));
+
+        const sessionsRef = this.sdk.ref(this.db, `${CLOUD_ROOT}/owners/${key}/sessions`);
+        entry.unsubs.push(this.sdk.onValue(sessionsRef, (snap) => {
+          const list = Object.values(snap.val() || {});
+          if (list.length && window.attendanceStore) {
+            window.attendanceStore.mergeCloudSessions(list);
+          }
+        }, (err) => console.warn('Admin sessions listener error:', err)));
+      });
+    }, (err) => {
+      console.warn('Admin ownerIndex listener error:', err);
+    });
+    this.unsubs.push(unsubIndex);
+  }
+
+  async subscribeStudentData(uid, localUser) {
+    if (!this.sdk || !this.db) return;
+    this.cleanupSubscriptions();
+    this.activeSubKey = 'student:' + uid;
+
+    // Student personal attendance history mirror
+    const histRef = this.sdk.ref(this.db, `${CLOUD_ROOT}/studentHistory/${this.sanitizeKey(uid)}`);
+    this.unsubs.push(this.sdk.onValue(histRef, (snapshot) => {
+      const val = snapshot.val() || {};
+      const list = Object.values(val);
+      if (list.length && window.attendanceStore) {
+        list.forEach(r => window.attendanceStore.upsertAttendanceRecord(r));
+      }
+    }, (err) => console.warn('Student history listener error:', err)));
+
+    // Student enrollments -> enrolled courses only
+    const enrollRef = this.sdk.ref(this.db, `${CLOUD_ROOT}/enrollments/${this.sanitizeKey(uid)}`);
+    const courseSubs = new Map();
+    const unsubEnroll = this.sdk.onValue(enrollRef, (snapshot) => {
+      const val = snapshot.val() || {};
+      const courseIds = Object.keys(val);
+      if (window.attendanceStore && localUser && localUser.studentId) {
+        courseIds.forEach(cid => window.attendanceStore.enrollStudent(localUser.studentId, cid, localUser.name));
+      }
+      // Subscribe each enrolled course node
+      Object.entries(val).forEach(([courseId, meta]) => {
+        if (!meta || !meta.ownerKey) return;
+        const subKey = this.sanitizeKey(meta.ownerKey) + '/' + this.sanitizeKey(courseId);
+        if (courseSubs.has(subKey)) return;
+        const courseRef = this.sdk.ref(this.db, `${CLOUD_ROOT}/owners/${this.sanitizeKey(meta.ownerKey)}/courses/${this.sanitizeKey(courseId)}`);
+        const unsubCourse = this.sdk.onValue(courseRef, (snap) => {
+          const course = snap.val();
+          if (course && window.attendanceStore) {
+            window.attendanceStore.mergeCloudCourses([course], { prune: false });
+          }
+        }, () => {});
+        courseSubs.set(subKey, unsubCourse);
+        this.unsubs.push(unsubCourse);
+      });
+    }, (err) => console.warn('Student enrollments listener error:', err));
+    this.unsubs.push(unsubEnroll);
+  }
+
+  async pushOwnDataIfCloudEmpty(ownerKey, localUser) {
+    if (!this.isConnected() || !this.sdk || !window.attendanceStore) return;
+    try {
+      const key = this.sanitizeKey(ownerKey);
+      const snap = await this.sdk.get(this.sdk.ref(this.db, `${CLOUD_ROOT}/owners/${key}/courses`));
+      const existing = snap && snap.val ? snap.val() : null;
+      if (existing && Object.keys(existing).length > 0) return;
+      const ownCourses = window.attendanceStore.getCoursesForUser(localUser);
+      if (!ownCourses.length) return;
+      for (const c of ownCourses) {
+        await this.publishCourse(c);
+      }
+      const ownCourseIds = new Set(ownCourses.map(c => c.id));
+      const ownSessions = window.attendanceStore.getSessions().filter(s => ownCourseIds.has(s.courseId));
+      for (const s of ownSessions) {
+        await this.publishSession(s);
+      }
+      const ownRecords = window.attendanceStore.getAttendance().filter(r => ownCourseIds.has(r.courseId));
+      for (const r of ownRecords) {
+        await this.syncRecordUpsert(r);
+      }
+    } catch (err) {
+      console.warn('Initial cloud publish skipped:', err);
+    }
+  }
+
+  async migrateLegacyDataIfNeeded(ownerKey, localUser) {
+    if (!this.isConnected() || !this.sdk || this._migratedOwners.has(ownerKey) || !localUser) return;
+    this._migratedOwners.add(ownerKey);
+    try {
+      const coursesSnap = await this.sdk.get(this.sdk.ref(this.db, `${CLOUD_LEGACY_ROOT}/courses`));
+      const legacyCourses = Object.values((coursesSnap && coursesSnap.val && coursesSnap.val()) || {});
+      if (!legacyCourses.length) return;
+      const matches = legacyCourses.filter(c => {
+        const isTeacherMatch = c.teacherEmail && localUser.email && c.teacherEmail.toLowerCase() === localUser.email.toLowerCase();
+        const isNameMatch = c.instructor && localUser.name && c.instructor.toLowerCase() === localUser.name.toLowerCase();
+        const isUnowned = !c.teacherEmail && !c.teacherId && !c.ownerKey;
+        return isTeacherMatch || isNameMatch || (isUnowned && localUser.role === 'teacher');
+      });
+      if (!matches.length) return;
+      const sessionsSnap = await this.sdk.get(this.sdk.ref(this.db, `${CLOUD_LEGACY_ROOT}/sessions`));
+      const legacySessions = Object.values((sessionsSnap && sessionsSnap.val && sessionsSnap.val()) || {});
+      const matchedIds = new Set(matches.map(c => c.id));
+      for (const c of matches) {
+        const migrated = {
+          ...c,
+          teacherId: localUser.id,
+          teacherEmail: localUser.email,
+          ownerKey: ownerKey,
+          updatedAt: Date.now()
+        };
+        await this.publishCourse(migrated);
+      }
+      for (const s of legacySessions) {
+        if (!matchedIds.has(s.courseId)) continue;
+        const migratedSession = {
+          ...s,
+          ownerKey: ownerKey,
+          teacherId: localUser.id,
+          teacherEmail: localUser.email
+        };
+        await this.publishSession(migratedSession);
+        if (s.records && typeof s.records === 'object') {
+          for (const r of Object.values(s.records)) {
+            if (r) await this.syncRecordUpsert({ ...r, ownerKey: ownerKey });
+          }
+        }
+      }
+    } catch (e) {
+      // Legacy path may be restricted; ignore
+    }
+  }
+
+  async ensureConnected() {
+    if (this.isConnected()) {
+      if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser) {
+        const localUser = this.getCurrentLocalUser();
+        if (localUser) await this.ensureFirebaseAuth().catch(() => false);
+        else await this.ensureFirebaseGuestAuth().catch(() => false);
+      }
+      return true;
+    }
+    const cfg = this.getConfig();
+    if (!cfg) return false;
+    if (this._connectPromise) {
+      return this._connectPromise.catch(() => false);
+    }
+    return this.connect(cfg).catch(() => false);
   }
 
   refreshTeacherSubscriptions() {
-    // Root /sessions listener already streams all sessions & nested records in real time.
-    // Keep hook for auth/role switches.
+    if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser) {
+      this.ensureFirebaseAuth().catch(() => {});
+      return;
+    }
     if (this.isConnected()) {
+      this.subscribeForCurrentUser().catch(() => {});
       const active = window.attendanceStore && window.attendanceStore.getActiveSession
         ? window.attendanceStore.getActiveSession()
         : null;
@@ -449,151 +1001,242 @@ class CloudSyncManager {
 
   // --- Publishing from Teacher ---
   async publishCourse(course) {
-    if (!this.isConnected() || !course) return false;
-    const key = this.sanitizeKey(course.id);
-    await this.sdk.set(
-      this.sdk.ref(this.db, `${CLOUD_ROOT}/courses/${key}`),
-      { ...course, updatedAt: Date.now() }
-    );
+    if (!course) return false;
+    if (!this.isConnected()) return false;
+    if (this._authPromise) await this._authPromise.catch(() => {});
+    if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser) {
+      const ok = await this.ensureFirebaseAuth().catch(() => false);
+      if (!ok) throw new Error('Firebase sign-in required to publish course.');
+    }
+    const currentUser = this.getCurrentLocalUser();
+    const uid = this.getFirebaseUid();
+    let ownerKey = course.ownerKey || (course.teacherEmail ? this.sanitizeKey(course.teacherEmail) : null) || (currentUser ? this.getOwnerKeyForUser(currentUser) : null) || uid || 'unassigned';
+    if (currentUser && (currentUser.role === 'teacher' || currentUser.role === 'admin')) {
+      const isOwn = course.teacherId === currentUser.id || (course.teacherEmail && currentUser.email && course.teacherEmail.toLowerCase() === currentUser.email.toLowerCase()) || course.ownerKey === this.getOwnerKeyForUser(currentUser) || course.ownerKey === currentUser.id || !course.teacherId;
+      if (isOwn) {
+        ownerKey = this.getOwnerKeyForUser(currentUser);
+        await this.ensureOwnerNode(ownerKey, currentUser);
+      }
+    }
+    const key = this.sanitizeKey(ownerKey);
+    const payload = {
+      ...course,
+      ownerKey: ownerKey,
+      teacherId: course.teacherId || (currentUser ? currentUser.id : null),
+      teacherEmail: course.teacherEmail || (currentUser ? currentUser.email : ''),
+      updatedAt: Date.now()
+    };
+    await this.sdk.set(this.sdk.ref(this.db, `${CLOUD_ROOT}/owners/${key}/courses/${this.sanitizeKey(course.id)}`), payload);
     return true;
   }
 
   async deleteCourse(courseId, sessionIds = []) {
     if (!this.isConnected() || !courseId) return false;
+    if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser) await this.ensureFirebaseAuth().catch(() => {});
+    const course = window.attendanceStore ? window.attendanceStore.getCourseById(courseId) : null;
+    const currentUser = this.getCurrentLocalUser();
+    const uid = this.getFirebaseUid();
+    const ownerKey = (course && course.ownerKey) || (currentUser ? this.getOwnerKeyForUser(currentUser) : null) || uid;
+    const key = this.sanitizeKey(ownerKey);
     const courseKey = this.sanitizeKey(courseId);
-    await this.sdk.remove(this.sdk.ref(this.db, `${CLOUD_ROOT}/courses/${courseKey}`));
+    await this.sdk.remove(this.sdk.ref(this.db, `${CLOUD_ROOT}/owners/${key}/courses/${courseKey}`));
     for (const sid of sessionIds) {
       if (!sid) continue;
-      await this.sdk.remove(this.sdk.ref(this.db, `${CLOUD_ROOT}/sessions/${this.sanitizeKey(sid)}`));
-    }
-    // If all courses were deleted on teacher device, clear stale sessions root too
-    if (window.attendanceStore && window.attendanceStore.getCourses().length === 0) {
-      await this.sdk.remove(this.sdk.ref(this.db, `${CLOUD_ROOT}/sessions`));
+      const sess = window.attendanceStore ? window.attendanceStore.getSessionById(sid) : null;
+      await this.sdk.remove(this.sdk.ref(this.db, `${CLOUD_ROOT}/owners/${key}/sessions/${this.sanitizeKey(sid)}`));
+      if (sess && sess.code) {
+        try { await this.sdk.remove(this.sdk.ref(this.db, `${CLOUD_ROOT}/activeCodes/${this.sanitizeKey(sess.code)}`)); } catch (e) {}
+      }
     }
     return true;
   }
 
   async publishSession(session) {
     if (!this.isConnected() || !session) return false;
-    const key = this.sanitizeKey(session.id);
+    if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser) {
+      const ok = await this.ensureFirebaseAuth().catch(() => false);
+      if (!ok) throw new Error('Firebase sign-in required to publish session.');
+    }
+    const course = window.attendanceStore ? window.attendanceStore.getCourseById(session.courseId) : null;
+    const currentUser = this.getCurrentLocalUser();
+    const uid = this.getFirebaseUid();
+    let ownerKey = session.ownerKey || (course && course.ownerKey) || (currentUser ? this.getOwnerKeyForUser(currentUser) : null) || uid || 'unassigned';
+    if (currentUser && (currentUser.role === 'teacher' || currentUser.role === 'admin')) {
+      const courseOwned = course && (course.teacherId === currentUser.id || (course.teacherEmail && currentUser.email && course.teacherEmail.toLowerCase() === currentUser.email.toLowerCase()) || course.ownerKey === this.getOwnerKeyForUser(currentUser) || course.ownerKey === currentUser.id);
+      if (courseOwned || !course) {
+        ownerKey = this.getOwnerKeyForUser(currentUser);
+        await this.ensureOwnerNode(ownerKey, currentUser);
+      }
+    }
+    const key = this.sanitizeKey(ownerKey);
+    const sessionKey = this.sanitizeKey(session.id);
     const meta = {
       id: session.id,
       courseId: session.courseId,
+      courseCode: course ? course.code : '',
+      courseTitle: course ? course.title : '',
+      room: course ? course.room : '',
       code: session.code,
       date: session.date,
       startTime: session.startTime,
       durationMinutes: session.durationMinutes,
       expiresAt: session.expiresAt,
       isActive: session.isActive,
+      teacherId: session.teacherId || (currentUser ? currentUser.id : null),
+      teacherEmail: session.teacherEmail || (currentUser ? currentUser.email : ''),
+      ownerKey: ownerKey,
       updatedAt: Date.now()
     };
-    // Use update so existing records subtree is not wiped
-    await this.sdk.update(this.sdk.ref(this.db, `${CLOUD_ROOT}/sessions/${key}`), meta);
+    await this.sdk.update(this.sdk.ref(this.db, `${CLOUD_ROOT}/owners/${key}/sessions/${sessionKey}`), meta);
+    // Public active-code lookup for students (metadata only)
+    const codeKey = this.sanitizeKey(session.code);
+    const activeMeta = {
+      ownerKey: ownerKey,
+      sessionId: session.id,
+      courseId: session.courseId,
+      courseCode: meta.courseCode,
+      courseTitle: meta.courseTitle,
+      room: meta.room,
+      expiresAt: session.expiresAt,
+      isActive: !!session.isActive,
+      updatedAt: Date.now()
+    };
+    try {
+      await this.sdk.set(this.sdk.ref(this.db, `${CLOUD_ROOT}/activeCodes/${codeKey}`), activeMeta);
+    } catch (err) {
+      console.warn('activeCodes publish failed:', err);
+    }
     return true;
   }
 
   async closeSession(sessionId) {
     if (!this.isConnected() || !sessionId) return false;
-    const key = this.sanitizeKey(sessionId);
-    await this.sdk.update(
-      this.sdk.ref(this.db, `${CLOUD_ROOT}/sessions/${key}`),
-      { isActive: false, updatedAt: Date.now() }
-    );
+    if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser) await this.ensureFirebaseAuth().catch(() => {});
+    const session = window.attendanceStore ? window.attendanceStore.getSessionById(sessionId) : null;
+    const course = session && window.attendanceStore ? window.attendanceStore.getCourseById(session.courseId) : null;
+    const currentUser = this.getCurrentLocalUser();
+    const uid = this.getFirebaseUid();
+    const ownerKey = (session && session.ownerKey) || (course && course.ownerKey) || (currentUser ? this.getOwnerKeyForUser(currentUser) : null) || uid;
+    const key = this.sanitizeKey(ownerKey);
+    await this.sdk.update(this.sdk.ref(this.db, `${CLOUD_ROOT}/owners/${key}/sessions/${this.sanitizeKey(sessionId)}`), { isActive: false, updatedAt: Date.now() });
+    if (session && session.code) {
+      try {
+        await this.sdk.update(this.sdk.ref(this.db, `${CLOUD_ROOT}/activeCodes/${this.sanitizeKey(session.code)}`), { isActive: false, updatedAt: Date.now() });
+      } catch (e) {}
+    }
     return true;
   }
 
   async syncRecordUpsert(record) {
     if (!this.isConnected() || !record) return false;
+    if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser) await this.ensureFirebaseAuth().catch(() => {});
+    const course = window.attendanceStore ? window.attendanceStore.getCourseById(record.courseId) : null;
+    const currentUser = this.getCurrentLocalUser();
+    const uid = this.getFirebaseUid();
+    const ownerKey = record.ownerKey || (course && course.ownerKey) || (currentUser ? this.getOwnerKeyForUser(currentUser) : null) || uid || 'unassigned';
     const sessionKey = this.sanitizeKey(record.sessionId);
     const studentKey = this.sanitizeStudentKey(record.studentId);
-    await this.sdk.set(
-      this.sdk.ref(this.db, `${CLOUD_ROOT}/sessions/${sessionKey}/records/${studentKey}`),
-      { ...record, updatedAt: Date.now() }
-    );
+    const key = this.sanitizeKey(ownerKey);
+    const payload = { ...record, ownerKey: ownerKey, updatedAt: Date.now() };
+    await this.sdk.set(this.sdk.ref(this.db, `${CLOUD_ROOT}/owners/${key}/sessions/${sessionKey}/records/${studentKey}`), payload);
+    if (record.authUid) {
+      try {
+        await this.sdk.set(this.sdk.ref(this.db, `${CLOUD_ROOT}/studentHistory/${this.sanitizeKey(record.authUid)}/${this.sanitizeKey(record.id)}`), payload);
+      } catch (e) {}
+    }
     return true;
   }
 
   async pushLocalDataToCloud() {
     if (!this.isConnected() || !window.attendanceStore) return false;
-    const courses = window.attendanceStore.getCourses();
-    const sessions = window.attendanceStore.getSessions();
-    const records = window.attendanceStore.getAttendance();
+    const localUser = this.getCurrentLocalUser();
+    const courses = window.attendanceStore.getCoursesForUser(localUser);
+    const courseIds = new Set(courses.map(c => c.id));
+    const sessions = window.attendanceStore.getSessionsForUser(localUser);
+    const records = window.attendanceStore.getAttendanceForUser(localUser);
 
-    for (const c of courses) {
-      await this.publishCourse(c);
-    }
-    for (const s of sessions) {
-      await this.publishSession(s);
-    }
-    for (const r of records) {
-      await this.syncRecordUpsert(r);
-    }
+    for (const c of courses) await this.publishCourse(c);
+    for (const s of sessions) await this.publishSession(s);
+    for (const r of records) await this.syncRecordUpsert(r);
     return true;
   }
 
   // --- Student Check-in with Authoritative Cloud Validation ---
   async submitAttendanceRemote({ studentId, studentName, passcode, courseId, latitude, longitude }) {
     if (!this.isConnected()) return null;
+    const localUser = this.getCurrentLocalUser();
+    if (this.auth && this.sdk && this.sdk.authMod && !this.fbUser) {
+      if (localUser) await this.ensureFirebaseAuth().catch(() => false);
+      else await this.ensureFirebaseGuestAuth().catch(() => false);
+    }
 
     const trimmedId = String(studentId || '').trim().toUpperCase();
     const trimmedName = String(studentName || '').trim();
     const trimmedCode = String(passcode || '').replace(/\D/g, '').trim();
     const now = Date.now();
+    const uid = this.getFirebaseUid();
 
-    // Fetch latest sessions from cloud
-    const snap = await this.sdk.get(this.sdk.ref(this.db, `${CLOUD_ROOT}/sessions`));
-    const rawSessions = snap.val() || {};
-    const sessionList = Object.values(rawSessions);
-    if (sessionList.length > 0 && window.attendanceStore) {
-      window.attendanceStore.mergeCloudSessions(sessionList);
+    const codeKey = this.sanitizeKey(trimmedCode);
+    let meta = null;
+    try {
+      const snap = await this.sdk.get(this.sdk.ref(this.db, `${CLOUD_ROOT}/activeCodes/${codeKey}`));
+      meta = snap && snap.val ? snap.val() : null;
+    } catch (err) {
+      console.warn('activeCodes lookup failed:', err);
     }
 
-    const isLiveSession = (s) => s && s.isActive === true && new Date(s.expiresAt).getTime() > now;
-    const codeMatches = (s) => String(s.code || '').trim() === trimmedCode;
-
-    const session = sessionList.find((s) => isLiveSession(s) && codeMatches(s) && (!courseId || s.courseId === courseId))
-      || sessionList.find((s) => isLiveSession(s) && codeMatches(s));
-
-    if (!session) {
-      const expired = sessionList.find((s) => codeMatches(s));
-      if (expired) {
-        return { success: false, message: 'This attendance session has already ended or expired.' };
-      }
-      const anyLiveCloud = sessionList.some(isLiveSession);
-      if (!anyLiveCloud) {
-        return {
-          success: false,
-          message: 'No active session found in Cloud Sync. Your teacher may not have started a session yet or Cloud Sync publish failed.'
-        };
-      }
-      return { success: false, message: 'Invalid 4-digit Passcode. Please check the projector screen.' };
-    }
-
-    const sessionKey = this.sanitizeKey(session.id);
-    const studentKey = this.sanitizeStudentKey(trimmedId);
-    const recRef = this.sdk.ref(this.db, `${CLOUD_ROOT}/sessions/${sessionKey}/records/${studentKey}`);
-
-    // Remote duplicate check (cross-device authoritative)
-    const existing = await this.sdk.get(recRef);
-    const already = existing && (typeof existing.exists === 'function' ? existing.exists() : existing.val() !== null);
-    if (already) {
+    if (!meta) {
       return {
         success: false,
-        message: `Attendance has already been recorded for ${trimmedId} in this session.`
+        message: 'No active session found for this code. Ask your teacher for the current QR code or PIN.'
       };
     }
+    if (!meta.isActive || new Date(meta.expiresAt).getTime() <= now) {
+      return { success: false, message: 'This attendance session has already ended or expired.' };
+    }
+    if (courseId && meta.courseId && meta.courseId !== courseId) {
+      // allow code-only match across courses like local mode
+    }
 
-    const timeRemainingSec = Math.floor((new Date(session.expiresAt).getTime() - now) / 1000);
+    const ownerKey = meta.ownerKey;
+    const sessionId = meta.sessionId;
+    const sessionKey = this.sanitizeKey(sessionId);
+    const ownerKeySan = this.sanitizeKey(ownerKey);
+    const studentKey = this.sanitizeStudentKey(trimmedId);
+    const authUid = uid || (localUser ? (localUser.ownerKey || localUser.id) : null) || ('guest-' + studentKey);
+
+    const recRef = this.sdk.ref(this.db, `${CLOUD_ROOT}/owners/${ownerKeySan}/sessions/${sessionKey}/records/${studentKey}`);
+    try {
+      const existing = await this.sdk.get(recRef);
+      const already = existing && (typeof existing.exists === 'function' ? existing.exists() : existing.val() !== null);
+      if (already) {
+        return {
+          success: false,
+          message: `Attendance has already been recorded for ${trimmedId} in this session.`
+        };
+      }
+    } catch (e) {
+      // Guests may not read others'/pre-existing records; write rule enforces !data.exists()
+    }
+
+    const timeRemainingSec = Math.floor((new Date(meta.expiresAt).getTime() - now) / 1000);
     const status = timeRemainingSec < 120 ? 'Late' : 'Present';
+    const localCourse = window.attendanceStore ? window.attendanceStore.getCourseById(meta.courseId) : null;
 
     const record = {
       id: 'att-' + now.toString(36) + '-' + Math.random().toString(36).slice(2, 6),
-      sessionId: session.id,
-      courseId: session.courseId,
+      sessionId: sessionId,
+      courseId: meta.courseId,
+      courseCode: meta.courseCode || (localCourse ? localCourse.code : ''),
+      courseTitle: meta.courseTitle || (localCourse ? localCourse.title : ''),
+      courseName: meta.courseTitle || (localCourse ? localCourse.title : 'Course'),
       studentId: trimmedId,
       studentName: trimmedName,
+      authUid: authUid,
+      ownerKey: ownerKey,
+      teacherEmail: null,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      date: session.date,
+      date: meta.date || new Date(now).toISOString().split('T')[0],
       status: status,
       updatedAt: now
     };
@@ -602,18 +1245,64 @@ class CloudSyncManager {
       record.longitude = longitude;
     }
 
-    await this.sdk.set(recRef, record);
-
-    if (window.attendanceStore) {
-      window.attendanceStore.upsertAttendanceRecord(record);
+    try {
+      await this.sdk.set(recRef, record);
+    } catch (err) {
+      const msg = String(err && err.message || '');
+      if (msg.toLowerCase().includes('permission')) {
+        return {
+          success: false,
+          message: `Attendance may already be recorded for ${trimmedId} or the session just closed.`
+        };
+      }
+      throw err;
     }
 
-    const course = window.attendanceStore ? window.attendanceStore.getCourseById(session.courseId) : null;
+    // Student history mirror
+    if (authUid) {
+      try {
+        await this.sdk.set(this.sdk.ref(this.db, `${CLOUD_ROOT}/studentHistory/${this.sanitizeKey(authUid)}/${this.sanitizeKey(record.id)}`), record);
+      } catch (e) {}
+    }
+    // Auto-enroll student using Firebase uid so future logins see the course
+    if (uid) {
+      try {
+        await this.sdk.set(this.sdk.ref(this.db, `${CLOUD_ROOT}/enrollments/${this.sanitizeKey(uid)}/${this.sanitizeKey(meta.courseId)}`), {
+          courseId: meta.courseId,
+          ownerKey: ownerKey,
+          courseCode: record.courseCode,
+          courseTitle: record.courseTitle,
+          courseName: record.courseName,
+          studentId: trimmedId,
+          studentName: trimmedName,
+          enrolledAt: now
+        });
+      } catch (e) {}
+    }
+
+    if (window.attendanceStore) {
+      // Ensure placeholder course exists locally for student breakdown
+      if (!window.attendanceStore.getCourseById(meta.courseId)) {
+        const courses = window.attendanceStore.getCourses();
+        courses.push({
+          id: meta.courseId,
+          code: record.courseCode || 'CLASS',
+          title: record.courseTitle || 'Course',
+          instructor: '',
+          room: meta.room || '',
+          ownerKey: ownerKey
+        });
+        localStorage.setItem('attendance_courses', JSON.stringify(courses));
+      }
+      window.attendanceStore.upsertAttendanceRecord(record);
+      window.attendanceStore.enrollStudent(trimmedId, meta.courseId, trimmedName);
+    }
+
     return {
       success: true,
       record,
-      courseName: course ? course.title : 'Course',
-      courseCode: course ? course.code : '',
+      courseName: record.courseName,
+      courseCode: record.courseCode,
       status
     };
   }
@@ -631,17 +1320,19 @@ class CloudSyncManager {
       if (local) return local;
     }
 
-    if (!this.isConnected()) return null;
+    if (!this.isConnected() || !this.sdk) return null;
     try {
-      const snap = await this.sdk.get(this.sdk.ref(this.db, `${CLOUD_ROOT}/sessions`));
-      const raw = snap.val() || {};
-      const list = Object.values(raw);
-      if (window.attendanceStore) window.attendanceStore.mergeCloudSessions(list);
-      return list.find((s) => {
-        const matchCode = String(s.code || '').trim() === trimmed;
-        const matchCourse = courseId ? s.courseId === courseId : true;
-        return matchCode && matchCourse && s.isActive && new Date(s.expiresAt).getTime() > Date.now();
-      }) || null;
+      const snap = await this.sdk.get(this.sdk.ref(this.db, `${CLOUD_ROOT}/activeCodes/${this.sanitizeKey(trimmed)}`));
+      const meta = snap && snap.val ? snap.val() : null;
+      if (!meta || !meta.isActive || new Date(meta.expiresAt).getTime() <= Date.now()) return null;
+      return {
+        id: meta.sessionId,
+        courseId: meta.courseId,
+        code: trimmed,
+        expiresAt: meta.expiresAt,
+        isActive: true,
+        ownerKey: meta.ownerKey
+      };
     } catch (e) {
       return null;
     }
