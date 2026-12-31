@@ -48,6 +48,7 @@ A gorgeous, fast, and intuitive student attendance web application built with **
   - `studentHistory/{uid}`: personal attendance history mirror.
   - `ownerIndex/{ownerKey}`: admin-only index of all teachers' spaces.
 - **Legacy Migration:** When a teacher logs in, matching `attendanceHub/v1` courses/sessions are automatically migrated to their isolated v2 owner subtree.
+- **Automatic Legacy Fallback:** If Firebase Auth providers are not yet enabled in the console, the app automatically runs in **Cloud (Legacy)** mode over `attendanceHub/v1` with client-side per-teacher filtering (amber status pill) instead of showing a Sync Error. Once Email/Password + Anonymous Auth are enabled and v2 rules are published, it switches to isolated `v2` automatically.
 - **In-App Rules Viewer:** Click **Cloud Sync** in the navbar to view status and copy the complete v2 rules from `firebase.rules.json`.
 
 #### Firebase Console Setup (Required for Cloud Sync)
