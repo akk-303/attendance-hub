@@ -323,7 +323,12 @@ class AttendanceStore {
 
     for (const raw of cloudList) {
       if (!raw || !raw.id) continue;
-      const { records: nestedRecords, updatedAt, ...cloudMeta } = raw;
+      const { records: nestedRecords, updatedAt, ...rawMeta } = raw;
+      const cloudMeta = { ...rawMeta };
+      // Auto-normalize expired active sessions so stale sessions never appear live
+      if (cloudMeta.isActive && cloudMeta.expiresAt && new Date(cloudMeta.expiresAt).getTime() <= Date.now()) {
+        cloudMeta.isActive = false;
+      }
 
       // Merge session metadata
       const idx = sessions.findIndex(s => s.id === cloudMeta.id);
