@@ -20,5 +20,6 @@ window.FIREBASE_CONFIG = window.FIREBASE_CONFIG || {
   projectId: "attendance-hub-37c07",
   storageBucket: "attendance-hub-37c07.firebasestorage.app",
   messagingSenderId: "83870364651",
-  appId: "1:83870364651:web:5a29a1bde84a9712ab1fae"
+  appId: "1:83870364651:web:5a29a1bde84a9712ab1fae",
+  measurementId: "G-DRZWN7MB8D"
 };
