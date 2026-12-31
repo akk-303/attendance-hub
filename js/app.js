@@ -60,7 +60,11 @@ class App {
     const st = window.cloudSync.getStatus();
     if (btn && dot && label) {
       dot.className = 'sync-dot';
-      if (st.status === 'connected') {
+      if (st.status === 'connected' && st.authSetupRequired) {
+        dot.classList.add('connecting');
+        label.textContent = 'Cloud (Legacy)';
+        btn.title = st.message || 'Enable Firebase Auth (Email/Password + Anonymous) for isolated sync';
+      } else if (st.status === 'connected') {
         dot.classList.add('live');
         label.textContent = 'Cloud Sync Live';
         btn.title = `Connected: ${st.databaseURL || ''}`;
@@ -79,7 +83,25 @@ class App {
     }
 
     if (localBanner) {
-      localBanner.style.display = (st.status === 'connected') ? 'none' : 'block';
+      const showLocal = (st.status !== 'connected');
+      localBanner.style.display = showLocal ? 'block' : 'none';
+      if (showLocal && st.authSetupRequired) {
+        localBanner.innerHTML = `
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;">
+            <div style="font-size: 0.88rem; color: var(--text-primary);">
+              <strong>Cloud Sync (Legacy Mode):</strong> ${st.message || 'Enable Email/Password and Anonymous Auth in Firebase Console to unlock isolated v2 sync.'}
+            </div>
+            <button class="btn btn-primary btn-sm" onclick="window.app.openFirebaseConfigModal()">Cloud Sync Settings</button>
+          </div>`;
+      } else if (showLocal) {
+        localBanner.innerHTML = `
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;">
+            <div style="font-size: 0.88rem; color: var(--text-primary);">
+              <strong>Local Mode:</strong> Student attendance submitted from other phones/devices will <strong>not</strong> appear in your dashboard until Firebase Cloud Sync is connected.
+            </div>
+            <button class="btn btn-primary btn-sm" onclick="window.app.openFirebaseConfigModal()">Connect Cloud Sync</button>
+          </div>`;
+      }
     }
   }
 
@@ -103,7 +125,9 @@ class App {
 
     if (statusEl && window.cloudSync) {
       const st = window.cloudSync.getStatus();
-      if (st.status === 'connected') {
+      if (st.status === 'connected' && st.authSetupRequired) {
+        statusEl.innerHTML = `<span class="badge badge-late">Legacy Mode</span> ${st.authWarning || st.message}`;
+      } else if (st.status === 'connected') {
         statusEl.innerHTML = `<span class="badge badge-present">● Connected</span> ${st.message}`;
       } else if (st.status === 'error') {
         statusEl.innerHTML = `<span class="badge badge-absent">Error</span> ${st.message}`;
@@ -245,11 +269,14 @@ class App {
       this.syncAuthState();
       if (window.cloudSync && window.cloudSync.isConnected() && typeof window.cloudSync.handleAuthChange === 'function') {
         window.cloudSync.handleAuthChange().then(() => {
-          if (window.cloudSync.lastAuthError && !this._authWarned) {
+          this.updateCloudSyncUI();
+          if (window.cloudSync.authSetupRequired && !this._authWarned) {
             this._authWarned = true;
-            this.showToast('Firebase Auth: enable Email/Password sign-in in Firebase Console to sync with cloud.', 'error');
+            this.showToast('Cloud Sync running in Legacy Mode: enable Email/Password + Anonymous Auth in Firebase Console for full isolation.', 'info');
           }
-        }).catch(() => {});
+        }).catch(() => {
+          this.updateCloudSyncUI();
+        });
       } else if (window.cloudSync && window.cloudSync.isConnected()) {
         window.cloudSync.refreshTeacherSubscriptions();
       }
