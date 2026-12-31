@@ -202,7 +202,8 @@ class CloudSyncManager {
       projectId: raw.projectId || raw.p || '',
       storageBucket: raw.storageBucket || raw.s || '',
       messagingSenderId: raw.messagingSenderId || raw.m || '',
-      appId: raw.appId || raw.i || ''
+      appId: raw.appId || raw.i || '',
+      measurementId: raw.measurementId || raw.g || ''
     };
     if (!cfg.databaseURL || !/^https?:\/\//i.test(cfg.databaseURL)) return null;
     return cfg;
@@ -439,6 +440,7 @@ class CloudSyncManager {
         if (cfg.storageBucket) appCfg.storageBucket = cfg.storageBucket;
         if (cfg.messagingSenderId) appCfg.messagingSenderId = cfg.messagingSenderId;
         if (cfg.appId) appCfg.appId = cfg.appId;
+        if (cfg.measurementId) appCfg.measurementId = cfg.measurementId;
         const app = appMod.initializeApp(appCfg, appName);
         const database = dbMod.getDatabase(app);
         let auth = null;
