@@ -1,22 +1,17 @@
 /**
  * Firebase Web App Configuration for Cloud Sync
  *
- * Configured for Firebase Realtime Database live sync across teacher and student devices.
- * Security rules required (Firebase Console -> Realtime Database -> Rules):
+ * Configured for Firebase Realtime Database live sync with per-teacher isolation.
  *
- * {
- *   "rules": {
- *     "attendanceHub": {
- *       "v1": {
- *         ".read": true,
- *         ".write": true
- *       }
- *     }
- *   }
- * }
+ * IMPORTANT SETUP:
+ * 1. In Firebase Console -> Authentication -> Sign-in method, enable:
+ *    - Email/Password
+ *    - Anonymous (for Fast Guest Check-in)
+ * 2. In Realtime Database -> Rules, paste firebase.rules.json (v2 isolated rules).
+ * 3. Admin bootstrap: register admin@univ.edu (or change the admin email in rules)
+ *    and ensure the matching user profile has role: "admin".
  *
  * Note: Firebase web config values are public client identifiers by design.
- * Enforce strict rules and Firebase App Check / Auth in production.
  */
 window.FIREBASE_CONFIG = window.FIREBASE_CONFIG || {
   apiKey: "AIzaSyAWkFYpkMIi_zkC0iRPdLHysLl4Pm3LRnY",
