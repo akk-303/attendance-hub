@@ -31,8 +31,21 @@ class NotificationManager {
     } catch (e) {}
   }
 
+  _currentOwner() {
+    const user = (typeof window !== 'undefined' && window.authManager && typeof window.authManager.getCurrentUser === 'function')
+      ? window.authManager.getCurrentUser()
+      : null;
+    return user ? String(user.email || user.id || '').toLowerCase() : '';
+  }
+
+  _visibleNotifications() {
+    const owner = this._currentOwner();
+    if (!owner) return this.notifications;
+    return this.notifications.filter(n => !n.owner || n.owner === owner);
+  }
+
   getUnreadCount() {
-    return this.notifications.filter(n => !n.read).length;
+    return this._visibleNotifications().filter(n => !n.read).length;
   }
 
   push(title, message, type = 'info', options = {}) {
@@ -42,7 +55,8 @@ class NotificationManager {
       message,
       type, // 'info' | 'success' | 'warning' | 'error'
       ts: Date.now(),
-      read: false
+      read: false,
+      owner: options.owner !== undefined ? options.owner : this._currentOwner()
     };
     this.notifications.unshift(item);
     this._save();
@@ -63,13 +77,21 @@ class NotificationManager {
   }
 
   markAllRead() {
-    this.notifications.forEach(n => { n.read = true; });
+    const owner = this._currentOwner();
+    this.notifications.forEach(n => {
+      if (!owner || !n.owner || n.owner === owner) n.read = true;
+    });
     this._save();
     this.updateBadge();
   }
 
   clearAll() {
-    this.notifications = [];
+    const owner = this._currentOwner();
+    if (!owner) {
+      this.notifications = [];
+    } else {
+      this.notifications = this.notifications.filter(n => n.owner && n.owner !== owner);
+    }
     this._save();
     this.updateBadge();
     if (this.panelOpen) this.renderPanel();
@@ -208,7 +230,12 @@ class NotificationManager {
   // --- Low Attendance Alerts (<75%) ---
   async sendLowAttendanceAlerts(courseId) {
     if (!window.attendanceStore) return;
+    const user = window.authManager ? window.authManager.getCurrentUser() : null;
     const course = window.attendanceStore.getCourseById(courseId);
+    if (user && course && window.attendanceStore.isCourseOwnedBy && !window.attendanceStore.isCourseOwnedBy(course, user)) {
+      if (window.app) window.app.showToast('You do not have permission to send alerts for this course.', 'error');
+      return;
+    }
     const analytics = window.attendanceStore.getCourseAnalytics(courseId);
     const atRisk = (analytics.students || []).filter(s => s.isLowAttendance);
 
@@ -260,6 +287,7 @@ class NotificationManager {
     const permLabel = perm === 'granted' ? 'Enabled' : perm === 'denied' ? 'Blocked in browser' : perm === 'unsupported' ? 'Unsupported' : 'Not enabled';
     const emailCfg = this.getEmailConfig();
 
+    const visibleNotifications = this._visibleNotifications();
     const html = `
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.85rem;">
         <h3 style="font-size: 1.1rem; font-weight: 800;">Notifications</h3>
@@ -295,13 +323,13 @@ class NotificationManager {
       </div>
 
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.45rem;">
-        <span style="font-size: 0.8rem; font-weight: 700; color: var(--text-secondary);">Recent Activity (${this.notifications.length})</span>
-        ${this.notifications.length ? `<button class="btn btn-secondary btn-sm" style="padding:0.2rem 0.6rem; font-size:0.72rem;" onclick="window.notificationManager.clearAll()">Clear All</button>` : ''}
+        <span style="font-size: 0.8rem; font-weight: 700; color: var(--text-secondary);">Recent Activity (${visibleNotifications.length})</span>
+        ${visibleNotifications.length ? `<button class="btn btn-secondary btn-sm" style="padding:0.2rem 0.6rem; font-size:0.72rem;" onclick="window.notificationManager.clearAll()">Clear All</button>` : ''}
       </div>
 
       <div style="display: flex; flex-direction: column; gap: 0.45rem; max-height: 280px; overflow-y: auto;">
-        ${this.notifications.length === 0 ? `<div style="text-align:center; padding:1.25rem; color:var(--text-muted); font-size:0.85rem;">No notifications yet.</div>` :
-          this.notifications.map(n => `
+        ${visibleNotifications.length === 0 ? `<div style="text-align:center; padding:1.25rem; color:var(--text-muted); font-size:0.85rem;">No notifications yet.</div>` :
+          visibleNotifications.map(n => `
             <div style="padding: 0.65rem 0.8rem; border-radius: 10px; border: 1px solid var(--glass-border); background: rgba(255,255,255,0.04);">
               <div style="display:flex; justify-content:space-between; gap:0.5rem; align-items:center;">
                 <span style="font-size:0.82rem; font-weight:700;">${n.title}</span>
